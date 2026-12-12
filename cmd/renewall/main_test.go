@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pb "github.com/btcsuite/btcwallet/rpc/agentwalletrpc"
+	"google.golang.org/protobuf/proto"
 )
 
 type fakeAgentWalletClient struct {
@@ -81,7 +82,7 @@ func (c *fakeAgentWalletClient) OpenSignerSession(_ context.Context,
 
 	c.calls = append(c.calls, "OpenSignerSession")
 	c.openSignerSessionReqs = append(c.openSignerSessionReqs,
-		cloneOpenSignerSessionRequest(req))
+		proto.CloneOf(req))
 	return c.openSignerSessionResp, c.openSignerSessionErr
 }
 
@@ -123,22 +124,6 @@ func (c *fakeAgentWalletClient) SubmitRenewal(_ context.Context,
 	return c.submitRenewalResp, c.submitRenewalErr
 }
 
-func cloneOpenSignerSessionRequest(
-	req *pb.OpenSignerSessionRequest) *pb.OpenSignerSessionRequest {
-
-	if req == nil {
-		return nil
-	}
-
-	cloned := *req
-	if req.Meta != nil {
-		meta := *req.Meta
-		cloned.Meta = &meta
-	}
-	cloned.Passphrase = append([]byte(nil), req.Passphrase...)
-	return &cloned
-}
-
 func useTestOpts(t *testing.T) {
 	t.Helper()
 
@@ -167,6 +152,7 @@ func useTestOpts(t *testing.T) {
 	opts.MaxFeeRate = 0
 	opts.MinConf = 0
 	opts.DryRun = false
+	opts.StrictExit = false
 	opts.WindowStart = -1
 	opts.WindowEnd = -1
 	opts.Interval = ""
@@ -185,13 +171,15 @@ func TestRPCConnectDefaultMatchesAgentPort(t *testing.T) {
 }
 
 func TestShouldRenewDirect(t *testing.T) {
-	if !shouldRenew("expiring", false) {
+	f := &pb.RenewalFilter{}
+	if !f.Matches("expiring", 20) {
 		t.Fatalf("expiring should be selected")
 	}
-	if shouldRenew("expired", false) {
+	if f.Matches("expired", 0) {
 		t.Fatalf("expired should not be selected when includeExpired=false")
 	}
-	if !shouldRenew("expired", true) {
+	f.IncludeExpired = true
+	if !f.Matches("expired", 0) {
 		t.Fatalf("expired should be selected when includeExpired=true")
 	}
 }
@@ -211,7 +199,7 @@ func TestNewRenewFilterDirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error for disabled window filter: %v", err)
 	}
-	if f.useWindow {
+	if f.UseWindow {
 		t.Fatalf("expected window filter disabled")
 	}
 
@@ -219,7 +207,7 @@ func TestNewRenewFilterDirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error for valid window filter: %v", err)
 	}
-	if !f.useWindow || f.windowStart != 100 || f.windowEnd != 50 {
+	if !f.UseWindow || f.WindowStart != 100 || f.WindowEnd != 50 {
 		t.Fatalf("unexpected window filter value: %+v", f)
 	}
 }
@@ -647,113 +635,116 @@ func TestRunRenewAllOnceExecutesViaAgentFlow(t *testing.T) {
 
 func TestRunRenewAllOncePassesFeeMinconfTargetAndReportsFailures(t *testing.T) {
 	useTestOpts(t)
-	opts.DryRun = false
-	opts.WalletPass = "topsecret"
-	opts.BatchLimit = 2
-	opts.Amount = 0.02
-	opts.MaxFeeRate = 0.00005
-	opts.MinConf = 6
-	opts.TargetAddress = "tb1qrenewtarget"
+	for _, strict := range []bool{false, true} {
+		opts.StrictExit = strict
+		opts.DryRun = false
+		opts.WalletPass = "topsecret"
+		opts.BatchLimit = 2
+		opts.Amount = 0.02
+		opts.MaxFeeRate = 0.00005
+		opts.MinConf = 6
+		opts.TargetAddress = "tb1qrenewtarget"
 
-	filter, err := newRenewFilter(false, true, -1, -1, 12)
-	if err != nil {
-		t.Fatalf("new renew filter: %v", err)
-	}
+		filter, err := newRenewFilter(false, true, -1, -1, 12)
+		if err != nil {
+			t.Fatalf("new renew filter: %v", err)
+		}
 
-	client := &fakeAgentWalletClient{
-		getWalletStateResp: &pb.GetWalletStateResponse{
-			Meta: &pb.ResponseMeta{},
-			State: &pb.WalletState{
-				WalletId:    opts.WalletID,
-				ChainSynced: true,
-				SignerBackend: &pb.SignerBackendInfo{
-					Mode: "local",
+		client := &fakeAgentWalletClient{
+			getWalletStateResp: &pb.GetWalletStateResponse{
+				Meta: &pb.ResponseMeta{},
+				State: &pb.WalletState{
+					WalletId:    opts.WalletID,
+					ChainSynced: true,
+					SignerBackend: &pb.SignerBackendInfo{
+						Mode: "local",
+					},
 				},
 			},
-		},
-		getExpiryRiskResp: &pb.GetExpiryRiskResponse{
-			Meta: &pb.ResponseMeta{},
-			Items: []*pb.ExpiryRisk{
-				{Outpoint: "fail-preview:0", Status: "expiring", BlocksToExpiry: 20},
-				{Outpoint: "fail-submit:0", Status: "expiring", BlocksToExpiry: 30},
+			getExpiryRiskResp: &pb.GetExpiryRiskResponse{
+				Meta: &pb.ResponseMeta{},
+				Items: []*pb.ExpiryRisk{
+					{Outpoint: "fail-preview:0", Status: "expiring", BlocksToExpiry: 20},
+					{Outpoint: "fail-submit:0", Status: "expiring", BlocksToExpiry: 30},
+				},
 			},
-		},
-		issueCapabilityResp: &pb.IssueCapabilityResponse{
-			Meta:       &pb.ResponseMeta{},
-			Capability: &pb.Capability{CapabilityId: "cap-1"},
-		},
-		openSignerSessionResp: &pb.OpenSignerSessionResponse{
-			Meta:    &pb.ResponseMeta{},
-			Session: &pb.SignerSession{SignerSessionId: "sess-1"},
-		},
-		previewRenewalResps: []*pb.PreviewRenewalResponse{
-			nil,
-			{
-				Meta:      &pb.ResponseMeta{},
-				Operation: &pb.Operation{OperationId: "op-submit"},
+			issueCapabilityResp: &pb.IssueCapabilityResponse{
+				Meta:       &pb.ResponseMeta{},
+				Capability: &pb.Capability{CapabilityId: "cap-1"},
 			},
-		},
-		previewRenewalErrs: []error{
-			errors.New("outpoint no longer spendable"),
-			nil,
-		},
-		submitRenewalErr:     errors.New("fee limit exceeded"),
-		closeSessionResp:     &pb.CloseSignerSessionResponse{Meta: &pb.ResponseMeta{}},
-		revokeCapabilityResp: &pb.RevokeCapabilityResponse{Meta: &pb.ResponseMeta{}},
-	}
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	if err := runRenewAllOnce(client, filter, &stdout, &stderr); err != nil {
-		t.Fatalf("runRenewAllOnce: %v", err)
-	}
-
-	if stdout.Len() != 0 {
-		t.Fatalf("unexpected stdout: %q", stdout.String())
-	}
-	errOut := stderr.String()
-	for _, want := range []string{
-		"preview failed for fail-preview:0",
-		"outpoint no longer spendable",
-		"renew failed for fail-submit:0",
-		"fee limit exceeded",
-	} {
-		if !strings.Contains(errOut, want) {
-			t.Fatalf("stderr missing %q: %q", want, errOut)
+			openSignerSessionResp: &pb.OpenSignerSessionResponse{
+				Meta:    &pb.ResponseMeta{},
+				Session: &pb.SignerSession{SignerSessionId: "sess-1"},
+			},
+			previewRenewalResps: []*pb.PreviewRenewalResponse{
+				nil,
+				{
+					Meta:      &pb.ResponseMeta{},
+					Operation: &pb.Operation{OperationId: "op-submit"},
+				},
+			},
+			previewRenewalErrs: []error{
+				errors.New("outpoint no longer spendable"),
+				nil,
+			},
+			submitRenewalErr:     errors.New("fee limit exceeded"),
+			closeSessionResp:     &pb.CloseSignerSessionResponse{Meta: &pb.ResponseMeta{}},
+			revokeCapabilityResp: &pb.RevokeCapabilityResponse{Meta: &pb.ResponseMeta{}},
 		}
-	}
 
-	if len(client.previewRenewalReqs) != 2 {
-		t.Fatalf("expected two preview attempts, got %d",
-			len(client.previewRenewalReqs))
-	}
-	secondPreview := client.previewRenewalReqs[1]
-	if got := secondPreview.GetOutpoints(); !reflect.DeepEqual(got,
-		[]string{"fail-submit:0"}) {
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		if err := runRenewAllOnce(client, filter, &stdout, &stderr); (err != nil) != strict || (strict && !strings.Contains(err.Error(), "renewed=0 failed=2")) {
+			t.Fatalf("runRenewAllOnce: %v", err)
+		}
 
-		t.Fatalf("unexpected second preview outpoint: %v", got)
-	}
-	if got := secondPreview.GetTargetAmountSat(); got != 2_000_000 {
-		t.Fatalf("unexpected target amount: %d", got)
-	}
-	if got := secondPreview.GetMaxFeeRateSatPerKb(); got != 5_000 {
-		t.Fatalf("unexpected max fee rate: %d", got)
-	}
-	if got := secondPreview.GetMinConfirmations(); got != 6 {
-		t.Fatalf("unexpected min confirmations: %d", got)
-	}
-	if got := secondPreview.GetTargetAddress(); got != "tb1qrenewtarget" {
-		t.Fatalf("unexpected target address: %q", got)
-	}
-	if got := secondPreview.GetDryRun(); got {
-		t.Fatalf("execution preview request should set dry_run=false")
-	}
-	if len(client.submitRenewalReqs) != 1 {
-		t.Fatalf("expected one submit attempt, got %d",
-			len(client.submitRenewalReqs))
-	}
-	if len(client.closeSessionReqs) != 1 || len(client.revokeCapabilityReqs) != 1 {
-		t.Fatalf("expected cleanup after partial failures")
+		if stdout.Len() != 0 {
+			t.Fatalf("unexpected stdout: %q", stdout.String())
+		}
+		errOut := stderr.String()
+		for _, want := range []string{
+			"preview failed for fail-preview:0",
+			"outpoint no longer spendable",
+			"renew failed for fail-submit:0",
+			"fee limit exceeded",
+		} {
+			if !strings.Contains(errOut, want) {
+				t.Fatalf("stderr missing %q: %q", want, errOut)
+			}
+		}
+
+		if len(client.previewRenewalReqs) != 2 {
+			t.Fatalf("expected two preview attempts, got %d",
+				len(client.previewRenewalReqs))
+		}
+		secondPreview := client.previewRenewalReqs[1]
+		if got := secondPreview.GetOutpoints(); !reflect.DeepEqual(got,
+			[]string{"fail-submit:0"}) {
+
+			t.Fatalf("unexpected second preview outpoint: %v", got)
+		}
+		if got := secondPreview.GetTargetAmountSat(); got != 2_000_000 {
+			t.Fatalf("unexpected target amount: %d", got)
+		}
+		if got := secondPreview.GetMaxFeeRateSatPerKb(); got != 5_000 {
+			t.Fatalf("unexpected max fee rate: %d", got)
+		}
+		if got := secondPreview.GetMinConfirmations(); got != 6 {
+			t.Fatalf("unexpected min confirmations: %d", got)
+		}
+		if got := secondPreview.GetTargetAddress(); got != "tb1qrenewtarget" {
+			t.Fatalf("unexpected target address: %q", got)
+		}
+		if got := secondPreview.GetDryRun(); got {
+			t.Fatalf("execution preview request should set dry_run=false")
+		}
+		if len(client.submitRenewalReqs) != 1 {
+			t.Fatalf("expected one submit attempt, got %d",
+				len(client.submitRenewalReqs))
+		}
+		if len(client.closeSessionReqs) != 1 || len(client.revokeCapabilityReqs) != 1 {
+			t.Fatalf("expected cleanup after partial failures")
+		}
 	}
 }
 
@@ -1067,5 +1058,27 @@ func TestRunRenewAllOnceReportsInsufficientFunds(t *testing.T) {
 	}
 	if len(client.closeSessionReqs) != 1 || len(client.revokeCapabilityReqs) != 1 {
 		t.Fatalf("expected capability and signer session cleanup after the failure")
+	}
+}
+func TestRenewAllTruncationWarning(t *testing.T) {
+	useTestOpts(t)
+	opts.DryRun = true
+	opts.FetchLimit = 1
+	filter, err := newRenewFilter(false, false, -1, -1, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, updated := range []bool{false, true} {
+		client := &fakeAgentWalletClient{
+			getWalletStateResp: &pb.GetWalletStateResponse{State: &pb.WalletState{ChainSynced: true}},
+			getExpiryRiskResp:  &pb.GetExpiryRiskResponse{RenewalFilterApplied: updated, Truncated: updated, Items: []*pb.ExpiryRisk{{Outpoint: "expired:0", Status: "expired"}}},
+		}
+		var out, diagnostics bytes.Buffer
+		if err := runRenewAllOnce(client, filter, &out, &diagnostics); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(diagnostics.String(), "--fetchlimit") || client.getExpiryRiskReqs[0].RenewalFilter.GetNearExpiryBlocks() != 12 || len(client.previewRenewalReqs) != 0 {
+			t.Fatalf("incorrect truncation handling: %v", diagnostics.String())
+		}
 	}
 }

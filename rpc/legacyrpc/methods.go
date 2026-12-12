@@ -600,7 +600,7 @@ func getUnconfirmedBalance(icmd interface{}, w *wallet.Wallet) (interface{}, err
 		return nil, err
 	}
 
-	return (bals.Total - bals.Spendable).ToBTC(), nil
+	return bals.Unconfirmed.ToBTC(), nil
 }
 
 // importPrivKey handles an importprivkey request by parsing

@@ -7,6 +7,7 @@ package wallet
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
@@ -15,6 +16,8 @@ import (
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/btcsuite/btcwallet/walletdb"
+	"github.com/btcsuite/btcwallet/wtxmgr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -146,11 +149,36 @@ func TestSpendableViewsSkipExpiredOBTCUtxos(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, btcutil.Amount(10_000_000), accountBalances.Total)
 	require.Equal(t, btcutil.Amount(3_000_000), accountBalances.Spendable)
+	require.Zero(t, accountBalances.Unconfirmed)
 
 	listUnspent, err := w.ListUnspent(0, 9999999, "")
 	require.NoError(t, err)
 	require.Len(t, listUnspent, 1)
 	require.Equal(t, liveTx.TxHash().String(), listUnspent[0].TxID)
+
+	// A pending spend of the live output leaves the expired output in Total,
+	// but only the unmined change is an unconfirmed credit.
+	live := outputs[0].OutPoint
+	pending := &wire.MsgTx{
+		TxIn:  []*wire.TxIn{{PreviousOutPoint: live}},
+		TxOut: []*wire.TxOut{wire.NewTxOut(2_900_000, pkScript)},
+	}
+	rec, err := wtxmgr.NewTxRecordFromMsgTx(pending, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
+		ns := tx.ReadWriteBucket(wtxmgrNamespaceKey)
+		if err := w.TxStore.InsertTx(ns, rec, nil); err != nil {
+			return err
+		}
+		return w.TxStore.AddCredit(ns, rec, nil, 0, true)
+	}))
+	bals, err := w.CalculateAccountBalances(0, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 9_900_000, bals.Total)
+	require.EqualValues(t, 2_900_000, bals.Unconfirmed)
+	require.Zero(t, bals.Spendable)
+	_, err = w.SelectedUnspentOutputs(OutputSelectionPolicy{}, []wire.OutPoint{live}, nil)
+	require.ErrorIs(t, err, wtxmgr.ErrUnknownOutput)
 }
 
 // TestFetchOutpointInfo checks that the wallet can gather information about an

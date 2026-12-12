@@ -89,12 +89,25 @@ func projectedReclaimRatioFromTax(expiryParams *chaincfg.ExpiryParams) (uint32, 
 	return uint32((reclaimNumerator * 10000) / expiryParams.ReapTaxDenominator), true
 }
 
+// ProjectedReclaimSat estimates the refund for a single input before
+// refunds to matching scripts are grouped. A positive dust input is all tax.
 func (p ResolvedExpiryPolicy) ProjectedReclaimSat(amountSat int64) int64 {
+	if amountSat > 0 && amountSat < p.DustThresholdSat {
+		return 0
+	}
 	return ProjectedReclaimSat(amountSat, p.ProjectedReclaimRatioBps)
 }
 
+// ProjectedReclaimSat returns the normal-tier refund. The node rounds the tax
+// down, so the remaining share rounds up. Split the product to avoid overflow
+// for large amounts. Use the policy method to also apply the dust rule.
 func ProjectedReclaimSat(amountSat int64, ratioBps uint32) int64 {
-	return (amountSat * int64(ratioBps)) / 10000
+	const scale = 10_000
+	if amountSat <= 0 || ratioBps > scale {
+		return 0
+	}
+	ratio := int64(ratioBps)
+	return (amountSat/scale)*ratio + ((amountSat%scale)*ratio+scale-1)/scale
 }
 
 func defaultExpiringThresholdBlocks(windowBlocks uint64) int32 {

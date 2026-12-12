@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -216,6 +217,9 @@ func (s *agentWalletServer) GetExpiryRisk(_ context.Context,
 		return nil, err
 	}
 
+	if err := req.RenewalFilter.Validate(); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	outputs, err := s.lookupOutputs(
 		req.AccountNumber, req.MinConfirmations, req.Outpoints, true,
 	)
@@ -239,15 +243,21 @@ func (s *agentWalletServer) GetExpiryRisk(_ context.Context,
 	}
 
 	tipHeight := s.wallet.SyncedTo().Height
-	items, err := buildExpiryRiskItems(
-		outputs, tipHeight, effectivePolicy, limit, beforeHeight,
+	items, err := expiryRiskQuery(
+		outputs, tipHeight, effectivePolicy, beforeHeight, req.RenewalFilter,
 	)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal,
 			"failed to build expiry risk view: %v", err)
 	}
 
+	truncated := len(items) > limit
+	if truncated {
+		items = items[:limit]
+	}
 	return &pb.GetExpiryRiskResponse{
+		RenewalFilterApplied: req.RenewalFilter != nil,
+		Truncated:            truncated,
 		Meta: &pb.ResponseMeta{
 			RequestId: requestID(req.GetMeta()),
 			Warnings:  warnings,
@@ -277,8 +287,9 @@ func (s *agentWalletServer) PreviewRenewal(_ context.Context,
 			"target_amount_sat must be > 0")
 	}
 
-	selectedOutputs, err := s.lookupOutputs(
+	selectedOutputs, err := s.lookupSelectedOutputs(
 		req.AccountNumber, req.MinConfirmations, req.Outpoints, false,
+		req.ReservationId,
 	)
 	if err != nil {
 		return nil, err
@@ -287,12 +298,6 @@ func (s *agentWalletServer) PreviewRenewal(_ context.Context,
 	selectedOutpoints := make([]wire.OutPoint, 0, len(selectedOutputs))
 	for _, output := range selectedOutputs {
 		selectedOutpoints = append(selectedOutpoints, output.OutPoint)
-	}
-
-	if err := s.validateRequestedReservation(
-		selectedOutpoints, req.ReservationId,
-	); err != nil {
-		return nil, err
 	}
 
 	targetAddr, targetAddressWarning, err := s.resolveRenewalTargetAddress(
@@ -406,7 +411,7 @@ func (s *agentWalletServer) PreviewRenewal(_ context.Context,
 		CreatedAtUnix: now,
 		UpdatedAtUnix: now,
 		ReservationId: req.ReservationId,
-		Summary:       cloneSummary(summary),
+		Summary:       proto.CloneOf(summary),
 		ExpiryRisks:   cloneExpiryRisks(expiryRisks),
 		EffectivePolicy: toPBExpiryPolicy(
 			effectivePolicy,
@@ -415,7 +420,7 @@ func (s *agentWalletServer) PreviewRenewal(_ context.Context,
 		CreatorPrincipal:     req.GetMeta().GetPrincipal(),
 		CreatorCapabilityId:  req.GetMeta().GetCapabilityId(),
 		CreateIdempotencyKey: req.GetMeta().GetIdempotencyKey(),
-		LatestPolicySnapshot: clonePolicySnapshot(policySnapshot),
+		LatestPolicySnapshot: proto.CloneOf(policySnapshot),
 		History: []*pb.OperationEvent{
 			s.newOperationEventLocked(
 				req.GetMeta(),
@@ -467,7 +472,7 @@ func (s *agentWalletServer) PreviewRenewal(_ context.Context,
 		Operation:       cloneOperation(op),
 		UnsignedPsbt:    rawPSBT,
 		UnsignedPsbtB64: b64PSBT,
-		Summary:         cloneSummary(summary),
+		Summary:         proto.CloneOf(summary),
 		EffectivePolicy: toPBExpiryPolicy(effectivePolicy),
 		ExpiryRisks:     cloneExpiryRisks(expiryRisks),
 	}, nil
@@ -508,7 +513,7 @@ func (s *agentWalletServer) SignPsbt(_ context.Context,
 		SignedPsbt:        append([]byte(nil), artifacts.SignedPsbt...),
 		SignedPsbtB64:     signedPsbtB64,
 		SignedTransaction: append([]byte(nil), artifacts.SignedTransaction...),
-		Summary:           cloneSummary(op.Summary),
+		Summary:           proto.CloneOf(op.Summary),
 	}, nil
 }
 
@@ -541,8 +546,8 @@ func (s *agentWalletServer) PublishTransaction(_ context.Context,
 		Operation:       cloneOperation(op),
 		Txid:            op.Txid,
 		RawTransaction:  append([]byte(nil), artifacts.SignedTransaction...),
-		Summary:         cloneSummary(op.Summary),
-		EffectivePolicy: cloneExpiryPolicy(op.EffectivePolicy),
+		Summary:         proto.CloneOf(op.Summary),
+		EffectivePolicy: proto.CloneOf(op.EffectivePolicy),
 		ExpiryRisks:     cloneExpiryRisks(op.ExpiryRisks),
 	}, nil
 }
@@ -591,8 +596,8 @@ func (s *agentWalletServer) SubmitRenewal(_ context.Context,
 		Operation:       cloneOperation(op),
 		Txid:            op.Txid,
 		RawTransaction:  append([]byte(nil), artifacts.SignedTransaction...),
-		Summary:         cloneSummary(op.Summary),
-		EffectivePolicy: cloneExpiryPolicy(op.EffectivePolicy),
+		Summary:         proto.CloneOf(op.Summary),
+		EffectivePolicy: proto.CloneOf(op.EffectivePolicy),
 		ExpiryRisks:     cloneExpiryRisks(op.ExpiryRisks),
 	}, nil
 }
@@ -609,8 +614,8 @@ func (s *agentWalletServer) ReserveUtxos(_ context.Context,
 		return nil, err
 	}
 
-	selectedOutputs, err := s.lookupOutputs(
-		req.AccountNumber, req.MinConfirmations, req.Outpoints, false,
+	selectedOutputs, err := s.lookupSelectedOutputs(
+		req.AccountNumber, req.MinConfirmations, req.Outpoints, false, "",
 	)
 	if err != nil {
 		return nil, err
@@ -964,8 +969,8 @@ func (s *agentWalletServer) loadRenewalOperation(
 	return clonedOp, cloneOperationArtifacts(artifacts), nil
 }
 
-func (s *agentWalletServer) selectedOutputsForOperation(op *pb.Operation,
-	validateReservation bool) ([]*wallet.TransactionOutput, []wire.OutPoint,
+func (s *agentWalletServer) selectedOutputsForOperation(
+	op *pb.Operation) ([]*wallet.TransactionOutput, []wire.OutPoint,
 	btcutil.Address, []byte, error) {
 
 	targetAddress := op.GetSummary().GetTargetAddress()
@@ -981,8 +986,9 @@ func (s *agentWalletServer) selectedOutputsForOperation(op *pb.Operation,
 			op.OperationId, err)
 	}
 
-	selectedOutputs, err := s.lookupOutputs(
+	selectedOutputs, err := s.lookupSelectedOutputs(
 		op.AccountNumber, op.MinConfirmations, op.Outpoints, false,
+		op.ReservationId,
 	)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -991,14 +997,6 @@ func (s *agentWalletServer) selectedOutputsForOperation(op *pb.Operation,
 	selectedOutpoints := make([]wire.OutPoint, 0, len(selectedOutputs))
 	for _, output := range selectedOutputs {
 		selectedOutpoints = append(selectedOutpoints, output.OutPoint)
-	}
-
-	if validateReservation {
-		if err := s.validateRequestedReservation(
-			selectedOutpoints, op.ReservationId,
-		); err != nil {
-			return nil, nil, nil, nil, err
-		}
 	}
 
 	pkScript, err := txscript.PayToAddrScript(targetAddr)
@@ -1111,7 +1109,7 @@ func (s *agentWalletServer) signRenewalOperation(operationID,
 	}
 
 	selectedOutputs, selectedOutpoints, _, targetPkScript, err :=
-		s.selectedOutputsForOperation(op, true)
+		s.selectedOutputsForOperation(op)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1212,8 +1210,8 @@ func (s *agentWalletServer) signRenewalOperation(operationID,
 	op.UpdatedAtUnix = now
 	op.ExpiryRisks = cloneExpiryRisks(expiryRisks)
 	op.EffectivePolicy = toPBExpiryPolicy(effectivePolicy)
-	op.LatestPolicySnapshot = clonePolicySnapshot(policySnapshot)
-	op.LatestSignerProof = cloneSignerProof(signerProof)
+	op.LatestPolicySnapshot = proto.CloneOf(policySnapshot)
+	op.LatestSignerProof = proto.CloneOf(signerProof)
 	s.mu.Lock()
 	op.History = append(op.History, s.newOperationEventLocked(
 		meta, operationActionPsbtSigned, fromState, operationStateSigned,
@@ -1275,7 +1273,7 @@ func (s *agentWalletServer) publishRenewalOperation(operationID string,
 		return nil, nil, nil, err
 	}
 	selectedOutputs, selectedOutpoints, targetAddr, targetPkScript, err :=
-		s.selectedOutputsForOperation(op, false)
+		s.selectedOutputsForOperation(op)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1393,7 +1391,7 @@ func (s *agentWalletServer) publishRenewalOperation(operationID string,
 		summary.TargetAmountSat, summary.FeeRateSatPerKb,
 		op.MinConfirmations, op.ReservationId,
 	)
-	signerProof := cloneSignerProof(op.LatestSignerProof)
+	signerProof := proto.CloneOf(op.LatestSignerProof)
 	if signerProof == nil || len(signedPsbtOverride) > 0 {
 		signerProof = s.newSignerProof(
 			meta, signerSessionID, signerProofTypeExternalSignedPsbt,
@@ -1405,11 +1403,11 @@ func (s *agentWalletServer) publishRenewalOperation(operationID string,
 	op.PolicyVerdict = policyVerdict
 	op.Warnings = mergeWarnings(op.Warnings, warnings)
 	op.UpdatedAtUnix = now
-	op.Summary = cloneSummary(summary)
+	op.Summary = proto.CloneOf(summary)
 	op.ExpiryRisks = cloneExpiryRisks(expiryRisks)
 	op.EffectivePolicy = toPBExpiryPolicy(effectivePolicy)
-	op.LatestPolicySnapshot = clonePolicySnapshot(policySnapshot)
-	op.LatestSignerProof = cloneSignerProof(signerProof)
+	op.LatestPolicySnapshot = proto.CloneOf(policySnapshot)
+	op.LatestSignerProof = proto.CloneOf(signerProof)
 	op.Txid = tx.TxHash().String()
 	s.mu.Lock()
 	op.History = append(op.History, s.newOperationEventLocked(
@@ -1555,45 +1553,6 @@ func (s *agentWalletServer) resolveRenewalTargetAddress(account uint32,
 		nil
 }
 
-func (s *agentWalletServer) validateRequestedReservation(
-	outpoints []wire.OutPoint, reservationID string) error {
-
-	leasedByOutpoint, err := s.leasedOutputsByOutpoint()
-	if err != nil {
-		return translateError(err)
-	}
-
-	if reservationID == "" {
-		for _, outpoint := range outpoints {
-			lease, ok := leasedByOutpoint[outpoint.String()]
-			if !ok {
-				continue
-			}
-			return status.Errorf(codes.Aborted,
-				"outpoint %s is reserved until %d; provide reservation_id to use it",
-				outpoint, lease.Expiration.Unix())
-		}
-		return nil
-	}
-
-	expectedLockID := reservationLockID(reservationID)
-	for _, outpoint := range outpoints {
-		lease, ok := leasedByOutpoint[outpoint.String()]
-		if !ok {
-			return status.Errorf(codes.FailedPrecondition,
-				"outpoint %s is not reserved by %s",
-				outpoint, reservationID)
-		}
-		if lease.LockID != expectedLockID {
-			return status.Errorf(codes.Aborted,
-				"outpoint %s is reserved by another reservation",
-				outpoint)
-		}
-	}
-
-	return nil
-}
-
 func (s *agentWalletServer) leasedOutputsByOutpoint() (
 	map[string]*wallet.ListLeasedOutputResult, error) {
 
@@ -1619,6 +1578,9 @@ func (s *agentWalletServer) lookupOutputs(account uint32, minConfs int32,
 		return nil, err
 	}
 
+	if len(outpoints) > 0 {
+		return s.lookupSelectedOutputs(account, minConfs, outpoints, includeExpired, "")
+	}
 	outputs, err := s.wallet.UnspentOutputs(wallet.OutputSelectionPolicy{
 		Account:               account,
 		RequiredConfirmations: minConfs,
@@ -1627,34 +1589,45 @@ func (s *agentWalletServer) lookupOutputs(account uint32, minConfs int32,
 	if err != nil {
 		return nil, translateError(err)
 	}
+	return outputs, nil
+}
 
-	if len(outpoints) == 0 {
-		return outputs, nil
+// Only the read-only expiry query may omit outpoints. Preview, reservation,
+// signing and publication always recheck the selected credits and their leases.
+func (s *agentWalletServer) lookupSelectedOutputs(account uint32, minConfs int32,
+	outpoints []string, includeExpired bool, reservationID string) ([]*wallet.TransactionOutput, error) {
+
+	if err := validateAccountAndMinConfs(account, minConfs); err != nil {
+		return nil, err
 	}
-
-	parsedOutpoints, err := parseOutPointStringsUnique(outpoints)
+	points, err := parseOutPointStringsUnique(outpoints)
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument,
-			"invalid outpoints: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "invalid outpoints: %v", err)
 	}
-
-	outputsByOutpoint := make(map[string]*wallet.TransactionOutput, len(outputs))
+	var leaseID *wtxmgr.LockID
+	if reservationID != "" {
+		id := reservationLockID(reservationID)
+		leaseID = &id
+	}
+	outputs, err := s.wallet.SelectedUnspentOutputs(wallet.OutputSelectionPolicy{
+		Account: account, RequiredConfirmations: minConfs, IncludeExpired: includeExpired,
+	}, points, leaseID)
+	switch {
+	case errors.Is(err, wtxmgr.ErrUnknownOutput):
+		return nil, status.Errorf(codes.NotFound, "wallet account %d: %v", account, err)
+	case errors.Is(err, wtxmgr.ErrOutputAlreadyLocked):
+		return nil, status.Error(codes.Aborted, err.Error())
+	case errors.Is(err, wallet.ErrLeaseExpired):
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	case err != nil:
+		return nil, translateError(err)
+	}
 	for _, output := range outputs {
-		outputsByOutpoint[output.OutPoint.String()] = output
-	}
-
-	selectedOutputs := make([]*wallet.TransactionOutput, 0, len(parsedOutpoints))
-	for _, outpoint := range parsedOutpoints {
-		output, ok := outputsByOutpoint[outpoint.String()]
-		if !ok {
-			return nil, status.Errorf(codes.NotFound,
-				"outpoint %s not found in wallet account %d",
-				outpoint, account)
+		if !includeExpired && s.wallet.LockedOutpoint(output.OutPoint) {
+			return nil, status.Errorf(codes.Aborted, "outpoint %s is locked", output.OutPoint)
 		}
-		selectedOutputs = append(selectedOutputs, output)
 	}
-
-	return selectedOutputs, nil
+	return outputs, nil
 }
 
 func (s *agentWalletServer) newOperationIDLocked() string {
@@ -1714,8 +1687,8 @@ func (s *agentWalletServer) newDecisionLogEntryLocked(meta *pb.RequestMeta,
 		TipHeight:       tipHeight,
 		Txid:            txid,
 		CreatedAtUnix:   createdAtUnix,
-		PolicySnapshot:  clonePolicySnapshot(policySnapshot),
-		SignerProof:     cloneSignerProof(signerProof),
+		PolicySnapshot:  proto.CloneOf(policySnapshot),
+		SignerProof:     proto.CloneOf(signerProof),
 	}
 }
 
@@ -1892,6 +1865,15 @@ func buildExpiryRiskItems(outputs []*wallet.TransactionOutput, tipHeight int32,
 	policy agentExpiryPolicy, limit int, beforeHeight *int32) (
 	[]*pb.ExpiryRisk, error) {
 
+	items, err := expiryRiskQuery(outputs, tipHeight, policy, beforeHeight, nil)
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	return items, err
+}
+
+func expiryRiskQuery(outputs []*wallet.TransactionOutput, tipHeight int32, policy agentExpiryPolicy,
+	beforeHeight *int32, filter *pb.RenewalFilter) ([]*pb.ExpiryRisk, error) {
 	items := make([]*pb.ExpiryRisk, 0, len(outputs))
 	for _, output := range outputs {
 		createHeight := output.ContainingBlock.Height
@@ -1908,6 +1890,9 @@ func buildExpiryRiskItems(outputs []*wallet.TransactionOutput, tipHeight int32,
 			continue
 		}
 
+		if !filter.Matches(string(info.Status), info.BlocksToExpiry) {
+			continue
+		}
 		items = append(items, &pb.ExpiryRisk{
 			Outpoint:       output.OutPoint.String(),
 			AmountSat:      amountSat,
@@ -1926,10 +1911,6 @@ func buildExpiryRiskItems(outputs []*wallet.TransactionOutput, tipHeight int32,
 		}
 		return items[i].Outpoint < items[j].Outpoint
 	})
-
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
 
 	return items, nil
 }
@@ -2293,112 +2274,19 @@ func serializeTransaction(tx *wire.MsgTx) ([]byte, error) {
 	return raw.Bytes(), nil
 }
 
+// Clone protobufs through their descriptors to preserve unknown fields without
+// sharing nested messages or copying the protobuf runtime's internal locks.
 func cloneOperation(op *pb.Operation) *pb.Operation {
-	if op == nil {
-		return nil
-	}
-	cp := *op
-	cp.Outpoints = append([]string(nil), op.Outpoints...)
-	cp.Warnings = append([]string(nil), op.Warnings...)
-	cp.Summary = cloneSummary(op.Summary)
-	cp.ExpiryRisks = cloneExpiryRisks(op.ExpiryRisks)
-	cp.EffectivePolicy = cloneExpiryPolicy(op.EffectivePolicy)
-	cp.History = cloneOperationEvents(op.History)
-	cp.LatestPolicySnapshot = clonePolicySnapshot(op.LatestPolicySnapshot)
-	cp.LatestSignerProof = cloneSignerProof(op.LatestSignerProof)
-	cp.DecisionLog = cloneDecisionLogEntries(op.DecisionLog)
-	return &cp
-}
-
-func cloneSummary(summary *pb.TransactionSummary) *pb.TransactionSummary {
-	if summary == nil {
-		return nil
-	}
-	cp := *summary
-	return &cp
-}
-
-func cloneExpiryPolicy(policy *pb.ExpiryPolicy) *pb.ExpiryPolicy {
-	if policy == nil {
-		return nil
-	}
-	cp := *policy
-	return &cp
+	return proto.CloneOf(op)
 }
 
 func cloneExpiryRisks(items []*pb.ExpiryRisk) []*pb.ExpiryRisk {
 	if len(items) == 0 {
 		return nil
 	}
-
-	cloned := make([]*pb.ExpiryRisk, 0, len(items))
-	for _, item := range items {
-		if item == nil {
-			cloned = append(cloned, nil)
-			continue
-		}
-		cp := *item
-		cloned = append(cloned, &cp)
-	}
-	return cloned
-}
-
-func cloneOperationEvents(items []*pb.OperationEvent) []*pb.OperationEvent {
-	if len(items) == 0 {
-		return nil
-	}
-
-	cloned := make([]*pb.OperationEvent, 0, len(items))
-	for _, item := range items {
-		if item == nil {
-			cloned = append(cloned, nil)
-			continue
-		}
-		cp := *item
-		cp.Warnings = append([]string(nil), item.Warnings...)
-		cloned = append(cloned, &cp)
-	}
-	return cloned
-}
-
-func clonePolicySnapshot(snapshot *pb.PolicySnapshot) *pb.PolicySnapshot {
-	if snapshot == nil {
-		return nil
-	}
-
-	cp := *snapshot
-	cp.EffectivePolicy = cloneExpiryPolicy(snapshot.EffectivePolicy)
-	cp.ExpiryRisks = cloneExpiryRisks(snapshot.ExpiryRisks)
-	cp.Warnings = append([]string(nil), snapshot.Warnings...)
-	return &cp
-}
-
-func cloneSignerProof(proof *pb.SignerProof) *pb.SignerProof {
-	if proof == nil {
-		return nil
-	}
-
-	cp := *proof
-	return &cp
-}
-
-func cloneDecisionLogEntries(items []*pb.DecisionLogEntry) []*pb.DecisionLogEntry {
-	if len(items) == 0 {
-		return nil
-	}
-
-	cloned := make([]*pb.DecisionLogEntry, 0, len(items))
-	for _, item := range items {
-		if item == nil {
-			cloned = append(cloned, nil)
-			continue
-		}
-		cp := *item
-		cp.Reasons = append([]string(nil), item.Reasons...)
-		cp.Warnings = append([]string(nil), item.Warnings...)
-		cp.PolicySnapshot = clonePolicySnapshot(item.PolicySnapshot)
-		cp.SignerProof = cloneSignerProof(item.SignerProof)
-		cloned = append(cloned, &cp)
+	cloned := make([]*pb.ExpiryRisk, len(items))
+	for i, item := range items {
+		cloned[i] = proto.CloneOf(item)
 	}
 	return cloned
 }
@@ -2416,18 +2304,18 @@ func parseOutPointStringsUnique(in []string) ([]wire.OutPoint, error) {
 		return nil, fmt.Errorf("outpoints must not be empty")
 	}
 
-	seen := make(map[string]struct{}, len(in))
+	seen := make(map[wire.OutPoint]struct{}, len(in))
 	out := make([]wire.OutPoint, 0, len(in))
 	for _, s := range in {
-		if _, ok := seen[s]; ok {
-			return nil, fmt.Errorf("duplicate outpoint %q", s)
-		}
-		seen[s] = struct{}{}
-
 		op, err := parseOutPointString(s)
 		if err != nil {
 			return nil, err
 		}
+		if _, ok := seen[op]; ok {
+			return nil, fmt.Errorf("duplicate outpoint %q", s)
+		}
+		seen[op] = struct{}{}
+
 		out = append(out, op)
 	}
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/waddrmgr"
@@ -184,6 +185,35 @@ func limitAutoRenewCandidatesByBudget(candidates []autoRenewCandidate,
 	return candidates
 }
 
+// autoRenewWindowWarnings reports unreachable windows without broadening the
+// operator's policy. At one block remaining the next block is already too late.
+func autoRenewWindowWarnings(cfg AutoRenewRuntimeConfig, params *chaincfg.Params) []string {
+	p := cfg.Policy
+	if !p.Enabled {
+		return nil
+	}
+	if p.WindowStartBlocks < 2 {
+		return []string{"auto-renew window begins too late for next-block confirmation"}
+	}
+	var warnings []string
+	// At the first eligible tip the output already has at least one confirmation.
+	elapsed := uint64(max(cfg.MinConf, 1) - 1)
+	if uint64(max(p.WindowEndBlocks, 2))+elapsed > cfg.ExpiryWindowBlocks {
+		warnings = append(warnings, fmt.Sprintf(
+			"window [%d,%d] cannot select ordinary outputs with lifetime %d blocks and minconf %d",
+			p.WindowEndBlocks, p.WindowStartBlocks, cfg.ExpiryWindowBlocks, cfg.MinConf))
+	}
+	if params != nil && (params.Net == wire.ObtcMainNet || params.Net == wire.ObtcMainNet72h) {
+		remaining := chaincfg.GetExpiryParams(params).EnableAtHeight - chaincfg.GetOBTCForkHeight(params)
+		if p.WindowEndBlocks > remaining {
+			warnings = append(warnings, fmt.Sprintf(
+				"window [%d,%d] misses inherited outputs expiring at activation (%d blocks remaining at the fork)",
+				p.WindowEndBlocks, p.WindowStartBlocks, remaining))
+		}
+	}
+	return warnings
+}
+
 // ConfigureAutoRenew updates wallet process auto-renew parameters.
 //
 // NOTE: This method does not persist configuration to disk.
@@ -201,8 +231,11 @@ func (w *Wallet) ConfigureAutoRenew(cfg AutoRenewRuntimeConfig) error {
 	}
 
 	w.autoRenewMu.Lock()
+	if w.autoRenewChanged != nil {
+		close(w.autoRenewChanged)
+	}
+	w.autoRenewChanged = make(chan struct{})
 	w.autoRenewCfg = cfg
-	w.autoRenewConfigured = true
 	if !cfg.Policy.Enabled {
 		w.autoRenewNextAllowedRun = time.Time{}
 	}
@@ -226,6 +259,7 @@ func (w *Wallet) ConfigureAutoRenew(cfg AutoRenewRuntimeConfig) error {
 		resolvedPolicy.Source, cfg.ExpiryWindowBlocks,
 		cfg.ExpiringThresholdBlocks, resolvedPolicy.DustThresholdSat,
 	)
+	policyWarnings = append(policyWarnings, autoRenewWindowWarnings(cfg, w.ChainParams())...)
 	for _, warning := range policyWarnings {
 		log.Warnf("Auto-renew expiry policy warning: %s", warning)
 	}
@@ -243,15 +277,11 @@ func (w *Wallet) startAutoRenewLoopLocked() {
 	go w.autoRenewLoop()
 }
 
-func (w *Wallet) autoRenewConfigSnapshot() (AutoRenewRuntimeConfig, bool) {
+func (w *Wallet) autoRenewConfigSnapshot() (AutoRenewRuntimeConfig, <-chan struct{}) {
 	w.autoRenewMu.Lock()
 	defer w.autoRenewMu.Unlock()
 
-	if !w.autoRenewConfigured {
-		return AutoRenewRuntimeConfig{}, false
-	}
-
-	return w.autoRenewCfg, true
+	return w.autoRenewCfg, w.autoRenewChanged
 }
 
 func (w *Wallet) autoRenewBackoffRemaining(now time.Time) time.Duration {
@@ -271,6 +301,9 @@ func (w *Wallet) updateAutoRenewBackoff(cfg AutoRenewRuntimeConfig,
 	w.autoRenewMu.Lock()
 	defer w.autoRenewMu.Unlock()
 
+	if w.autoRenewChanged != nil && w.autoRenewCfg != cfg {
+		return
+	}
 	if failed > 0 && cfg.FailureBackoff > 0 {
 		w.autoRenewNextAllowedRun = now.Add(cfg.FailureBackoff)
 		return
@@ -288,28 +321,27 @@ func (w *Wallet) autoRenewLoop() {
 	}()
 
 	for {
-		cfg, ok := w.autoRenewConfigSnapshot()
-		if !ok {
-			return
+		cfg, changed := w.autoRenewConfigSnapshot()
+		if !cfg.Policy.Enabled {
+			select {
+			case <-changed:
+				continue
+			case <-w.quitChan():
+				return
+			}
 		}
-		cfg = normalizeAutoRenewRuntimeConfig(cfg)
 
 		timer := time.NewTimer(cfg.Interval)
 		select {
 		case <-timer.C:
+		case <-changed:
+			timer.Stop()
+			continue
 		case <-w.quitChan():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
+			timer.Stop()
 			return
 		}
 
-		if !cfg.Policy.Enabled {
-			continue
-		}
 		if !w.ChainSynced() {
 			log.Debugf("Auto-renew skipped: wallet not yet chain-synced")
 			continue
@@ -325,12 +357,12 @@ func (w *Wallet) autoRenewLoop() {
 			continue
 		}
 
-		_, failed := w.runAutoRenewOnce(cfg)
+		_, failed := w.runAutoRenewOnce(cfg, changed)
 		w.updateAutoRenewBackoff(cfg, now, failed)
 	}
 }
 
-func (w *Wallet) runAutoRenewOnce(cfg AutoRenewRuntimeConfig) (int, int) {
+func (w *Wallet) runAutoRenewOnce(cfg AutoRenewRuntimeConfig, changed <-chan struct{}) (int, int) {
 	candidates, err := w.buildAutoRenewCandidates(cfg)
 	if err != nil {
 		log.Warnf("Auto-renew candidate selection failed: %v", err)
@@ -364,6 +396,15 @@ func (w *Wallet) runAutoRenewOnce(cfg AutoRenewRuntimeConfig) (int, int) {
 	succeeded := 0
 	failed := 0
 	for _, candidate := range candidates {
+		// In-flight sends finish normally. Do not start another send under
+		// an obsolete budget or after auto-renew has been disabled.
+		select {
+		case <-changed:
+			return succeeded, failed
+		case <-w.quitChan():
+			return succeeded, failed
+		default:
+		}
 		tx, err := w.renewAutoCandidate(cfg, candidate)
 		if err != nil {
 			failed++
