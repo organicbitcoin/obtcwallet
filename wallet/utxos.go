@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/btcutil/psbt"
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/waddrmgr"
@@ -56,59 +58,141 @@ func (w *Wallet) UnspentOutputs(policy OutputSelectionPolicy) ([]*TransactionOut
 			return err
 		}
 
-		for _, output := range outputs {
-			// Ignore outputs that haven't reached the required
-			// number of confirmations.
-			if !policy.meetsRequiredConfs(output.Height, syncBlock.Height) {
-				continue
-			}
-			if !policy.IncludeExpired &&
-				IsExpiredForSpending(w.chainParams, output.Height, syncBlock.Height) {
-
-				continue
-			}
-
-			// Ignore outputs that are not controlled by the account.
-			_, addrs, _, err := txscript.ExtractPkScriptAddrs(output.PkScript,
-				w.chainParams)
-			if err != nil || len(addrs) == 0 {
-				// Cannot determine which account this belongs
-				// to without a valid address.  TODO: Fix this
-				// by saving outputs per account, or accounts
-				// per output.
-				continue
-			}
-			_, outputAcct, err := w.Manager.AddrAccount(addrmgrNs, addrs[0])
+		for i := range outputs {
+			output, err := w.selectCredit(addrmgrNs, policy, syncBlock.Height, &outputs[i])
 			if err != nil {
 				return err
 			}
-			if outputAcct != policy.Account {
-				continue
+			if output != nil {
+				outputResults = append(outputResults, output)
 			}
-
-			// Stakebase isn't exposed by wtxmgr so those will be
-			// OutputKindNormal for now.
-			outputSource := OutputKindNormal
-			if output.FromCoinBase {
-				outputSource = OutputKindCoinbase
-			}
-
-			result := &TransactionOutput{
-				OutPoint: output.OutPoint,
-				Output: wire.TxOut{
-					Value:    int64(output.Amount),
-					PkScript: output.PkScript,
-				},
-				OutputKind:      outputSource,
-				ContainingBlock: BlockIdentity(output.Block),
-				ReceiveTime:     output.Received,
-			}
-			outputResults = append(outputResults, result)
 		}
 
 		return nil
 	})
 	return outputResults, err
+}
+
+// selectCredit applies the same account, confirmation and expiry constraints
+// to bulk listings and explicit selections.
+func (w *Wallet) selectCredit(ns walletdb.ReadBucket, policy OutputSelectionPolicy,
+	tip int32, c *wtxmgr.Credit) (*TransactionOutput, error) {
+
+	if !policy.meetsRequiredConfs(c.Height, tip) ||
+		(!policy.IncludeExpired && IsExpiredForSpending(w.chainParams, c.Height, tip)) {
+		return nil, nil
+	}
+
+	_, addrs, _, err := txscript.ExtractPkScriptAddrs(c.PkScript, w.chainParams)
+	if err != nil || len(addrs) == 0 {
+		return nil, nil
+	}
+	_, account, err := w.Manager.AddrAccount(ns, addrs[0])
+	if err != nil || account != policy.Account {
+		return nil, err
+	}
+	kind := OutputKindNormal
+	if c.FromCoinBase {
+		kind = OutputKindCoinbase
+	}
+	return &TransactionOutput{
+		OutPoint:        c.OutPoint,
+		Output:          wire.TxOut{Value: int64(c.Amount), PkScript: c.PkScript},
+		OutputKind:      kind,
+		ContainingBlock: BlockIdentity(c.Block),
+		ReceiveTime:     c.Received,
+	}, nil
+}
+
+// ErrLeaseExpired indicates that a specifically requested lease no longer exists.
+var ErrLeaseExpired = errors.New("required output lease is missing or expired")
+
+// SelectedUnspentOutputs returns exactly the requested credits in request order.
+// A nil leaseID requires unlocked credits. A non-nil ID requires a live lease
+// with that ID on every credit. Never unlock outputs to inspect a reservation.
+func (w *Wallet) SelectedUnspentOutputs(policy OutputSelectionPolicy,
+	points []wire.OutPoint, leaseID *wtxmgr.LockID) ([]*TransactionOutput, error) {
+
+	if len(points) == 0 {
+		return nil, fmt.Errorf("outpoints must not be empty")
+	}
+	positions := make(map[wire.OutPoint]int, len(points))
+	for i, op := range points {
+		if _, exists := positions[op]; exists {
+			return nil, fmt.Errorf("duplicate outpoint %s", op)
+		}
+		positions[op] = i
+	}
+
+	outputs := make([]*TransactionOutput, len(points))
+	err := walletdb.View(w.db, func(tx walletdb.ReadTx) error {
+		addrNS := tx.ReadBucket(waddrmgrNamespaceKey)
+		ns := tx.ReadBucket(wtxmgrNamespaceKey)
+		tip := w.Manager.SyncedTo().Height
+
+		// Read credits and leases in the same DB snapshot. The store's
+		// generic UnspentOutputs excludes even the caller's own leases.
+		locks, err := w.TxStore.ListLockedOutputs(ns)
+		if err != nil {
+			return err
+		}
+		leases := make(map[wire.OutPoint]wtxmgr.LockID)
+		for _, lock := range locks {
+			if _, selected := positions[lock.Outpoint]; selected {
+				leases[lock.Outpoint] = lock.LockID
+			}
+		}
+
+		seen := make(map[chainhash.Hash]bool)
+		for _, op := range points {
+			if seen[op.Hash] {
+				continue
+			}
+			seen[op.Hash] = true
+			d, err := w.TxStore.TxDetails(ns, &op.Hash)
+			if err != nil {
+				return err
+			}
+			if d == nil {
+				return fmt.Errorf("%s: %w", op, wtxmgr.ErrUnknownOutput)
+			}
+			coinbase := blockchain.IsCoinBaseTx(&d.MsgTx)
+			for _, c := range d.Credits {
+				// TxDetails also marks credits spent by unmined transactions.
+				point := wire.OutPoint{Hash: op.Hash, Index: c.Index}
+				i, ok := positions[point]
+				if !ok || c.Spent {
+					continue
+				}
+				output, err := w.selectCredit(addrNS, policy, tip, &wtxmgr.Credit{
+					OutPoint: point, BlockMeta: d.Block, Amount: c.Amount,
+					PkScript: d.MsgTx.TxOut[c.Index].PkScript,
+					Received: d.Received, FromCoinBase: coinbase,
+				})
+				if err != nil {
+					return err
+				}
+				outputs[i] = output
+			}
+		}
+		for i, op := range points {
+			if outputs[i] == nil {
+				return fmt.Errorf("%s: %w", op, wtxmgr.ErrUnknownOutput)
+			}
+			id, locked := leases[op]
+			if locked && (leaseID == nil || id != *leaseID) {
+				return fmt.Errorf("%s: %w", op, wtxmgr.ErrOutputAlreadyLocked)
+			}
+			if !locked && leaseID != nil {
+				return fmt.Errorf("%s: %w", op, ErrLeaseExpired)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return outputs, nil
 }
 
 // FetchInputInfo queries for the wallet's knowledge of the passed outpoint. If

@@ -1,301 +1,129 @@
-# OBTC Wallet Renewal Runbook
+# Wallet renewal reference
 
-This runbook is for external reviewers validating wallet expiry visibility and
-renewal behavior on regtest or testnet. Do not use mainnet funds for rehearsal.
+[OBTC handbook](https://github.com/organicbitcoin/obtcd/blob/master/docs/index.md) · [Wallet operations and recovery](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md) · [Wallet documentation](docs/README.md)
 
-## Choose A Rehearsal Network
+Follow the operations guide for setup, funding, backup, recovery and incident
+handling. This reference describes the current wallet checkout. Check each
+binary's `--help` before using an older release. Use disposable keys and
+test coins only. Keep both wallet listeners local.
 
-Use one of these paths for the whole run. Do not mix testnet and regtest node,
-wallet, or agent ports.
+## Choose a rehearsal network
 
-### Testnet Path
+The default build produces `btcwallet` and `renewall`. Use the wallet agent
+port explicitly configured for the chosen lab. Verify the network, height
+and block hash independently before selecting any outputs. A synced wallet
+on a different network can also return a successful dry run.
 
-Start an OBTC testnet node with expiry index enabled:
-
-```bash
-obtcd --obtctestnet \
-  --rpclisten=127.0.0.1:19528 \
-  --rpcuser=testuser \
-  --rpcpass=testpass \
-  --txindex \
-  --expiryindex \
-  --notls
-```
-
-Start `obtcwallet` against that node. Keep auto-renew disabled unless this run
-is explicitly testing it:
-
-```bash
-obtcwallet --obtctestnet \
-  --rpcconnect=127.0.0.1:19528 \
-  --btcdusername=testuser \
-  --btcdpassword=testpass \
-  --username=walletuser \
-  --password=walletpass \
-  --rpclisten=127.0.0.1:19554 \
-  --experimentalrpclisten=127.0.0.1:19556 \
-  --noclienttls \
-  --noservertls \
-  --autorenew=0
-```
-
-Use these endpoints for the rest of the testnet run:
-
-| Surface | Endpoint |
-|---|---|
-| Node RPC | `127.0.0.1:19528` |
-| Wallet legacy RPC | `http://127.0.0.1:19554/` |
-| Agent gRPC | `127.0.0.1:19556` |
-
-### Regtest Path
-
-Start an OBTC regtest node with expiry index enabled:
-
-```bash
-obtcd --obtcregtest \
-  --rpclisten=127.0.0.1:29528 \
-  --rpcuser=testuser \
-  --rpcpass=testpass \
-  --txindex \
-  --expiryindex \
-  --notls
-```
-
-Start `obtcwallet` against that node:
-
-```bash
-obtcwallet --obtcregtest \
-  --rpcconnect=127.0.0.1:29528 \
-  --btcdusername=testuser \
-  --btcdpassword=testpass \
-  --username=walletuser \
-  --password=walletpass \
-  --rpclisten=127.0.0.1:29554 \
-  --experimentalrpclisten=127.0.0.1:29556 \
-  --noclienttls \
-  --noservertls \
-  --autorenew=0
-```
-
-Use these endpoints for the rest of the regtest run:
-
-| Surface | Endpoint |
-|---|---|
-| Node RPC | `127.0.0.1:29528` |
-| Wallet legacy RPC | `http://127.0.0.1:29554/` |
-| Agent gRPC | `127.0.0.1:29556` |
-
-The `renewall` CLI default `localhost:19556` matches the testnet agent path.
-Pass `--connect=127.0.0.1:29556` explicitly for regtest.
+| Lab | Wallet flag | Node RPC | Wallet JSON-RPC | Agent gRPC example |
+|---|---|---:|---:|---:|
+| Regtest | `--obtcregtest` | 29528 | 29554 | 29556 |
+| Testnet | `--obtctestnet` | 19528 | 19554 | 19556 |
 
 ## View Expiry
 
-Legacy wallet RPC:
+With the operations guide's local testnet configuration, this read-only
+request prompts for the wallet RPC password. For regtest use port 29554.
 
 ```bash
-curl --user "$WALLET_RPC_USER:$WALLET_RPC_PASS" \
-  --data-binary '{"jsonrpc":"1.0","id":"obtc","method":"obtc.getexpiry","params":[20]}' \
-  -H 'content-type:text/plain;' \
+curl --noproxy '*' --silent --show-error --user wallet \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"jsonrpc":"1.0","id":"expiry","method":"obtc.getexpiry","params":[20]}' \
   http://127.0.0.1:19554/
 ```
 
-Regtest uses the same request against the regtest wallet RPC port:
+Check the JSON `error` field. `obtc.getexpiry` reports confirmed outputs of
+the default account in ascending order of effective expiry and outpoint.
+The first two positional arguments are `limit` (default 100, zero for all)
+and `before_height` (inclusive). Wallet policy overrides affect the displayed
+projection only. The network activation height still applies.
 
-```bash
-curl --user "$WALLET_RPC_USER:$WALLET_RPC_PASS" \
-  --data-binary '{"jsonrpc":"1.0","id":"obtc","method":"obtc.getexpiry","params":[20]}' \
-  -H 'content-type:text/plain;' \
-  http://127.0.0.1:29554/
-```
-
-Review these fields for each item:
-
-| Field | Meaning |
+| Field | How to interpret it |
 |---|---|
-| `outpoint` | UTXO selected by txid and vout. |
-| `amount_sat` | Current output value. |
-| `create_height` | Block height where the UTXO was created. |
-| `expiry_height` | Height at which normal spending expires. |
-| `blocks_to_expiry` | Remaining blocks at the current wallet tip. |
-| `days_to_expiry` | Approximate days at 144 blocks/day. |
-| `status` | `ok`, `expiring`, or `expired`. |
-| `dust_risk` | Whether projected refund value is below dust threshold. |
-| `renewal_risk` | Wallet-side advisory renewal risk. |
+| `outpoint`, `amount_sat`, `create_height` | Identify the input, amount and creation height. |
+| `nominal_expiry_height` | Creation height plus the network lifetime. |
+| `expiry_height` | Later of nominal expiry and `expiry_enable_height`. |
+| `latest_renew_height` | Last possible confirmation height, one block before effective expiry. |
+| `renewable_in_next_block` | Stop if false, even when `status` still reads `expiring`. |
+| `blocks_to_expiry`, `days_to_expiry` | Remaining blocks and approximate whole days at 144 blocks per day. |
+| `status`, `renewal_risk` | Wallet classification and advisory confirmation risk. |
+| `dust_risk` | Single-input projected refund falls below the threshold before grouping refunds to matching scripts. |
+
+For the fixed candidate parameters, a height 600,000 output has nominal
+expiry 962,880 and effective expiry 1,002,016. At tip 1,002,015 the next
+block is too late. Positive inputs below 720 sat have zero projected refund.
+For 1,028 sat, the tax rounds down to 308 sat and the refund is 720 sat.
+An expired credit can remain in the account total. `getunconfirmedbalance`
+counts unmined credits only.
 
 ## Dry-Run Batch Renewal
 
-Use dry-run before signing or publishing:
+Use this selection-only command for a loopback regtest agent configured
+without TLS. The example uses the 144-block lifetime and leaves a warning
+margin. Use port 19556 for the equivalent testnet lab.
 
 ```bash
-renewall \
-  --connect=127.0.0.1:19556 \
-  --notls \
-  --amount 0.5 \
-  --limit 10 \
-  --dry-run
+./renewall --connect=127.0.0.1:29556 --notls --dry-run \
+  --amount=0.0001 --minconf=1 --fetchlimit=1000 --limit=5 \
+  --window-start=144 --window-end=13
 ```
 
-Regtest dry-run uses the regtest agent listener:
-
-```bash
-renewall \
-  --connect=127.0.0.1:29556 \
-  --notls \
-  --amount 0.5 \
-  --limit 10 \
-  --dry-run
-```
-
-Useful filters, using the same `--connect` value selected above:
-
-```bash
-renewall --connect=127.0.0.1:19556 --notls --amount 0.5 --dry-run --window-start 52560 --window-end 25920
-renewall --connect=127.0.0.1:19556 --notls --amount 0.5 --dry-run --include-expired
-renewall --connect=127.0.0.1:19556 --notls --amount 0.5 --dry-run --include-near-expiry
-```
-
-Dry-run must not open a signer session, preview a renewal, submit a renewal, or
-broadcast a transaction. It should print selected outpoints or `no renew
-candidates selected`.
+- Without a window the default selection covers expiring outputs. Both
+  bounds are inclusive. An explicit window can also select healthy outputs.
+- The CLI normally skips the last 12 blocks. `--include-near-expiry` does
+  not guarantee confirmation. Use `--include-expired` for inspection only.
+- Dry runs print outpoints or `no renew candidates selected`. They do not
+  open a signer session, create a preview, sign or broadcast.
+- The optional `GetExpiryRisk.renewal_filter` runs before the server applies
+  the result limit. Omitting it preserves the ordinary risk query. Current
+  servers report `renewal_filter_applied` and `truncated`. The CLI also filters
+  locally for older servers. If an old server fills `--fetchlimit` or a new
+  server reports truncation, treat the scan as incomplete even if selection
+  is empty. Increase `--fetchlimit` or update the server and repeat the dry run.
 
 ## Manual Renew
 
-Renew a specific outpoint through legacy wallet RPC:
-
-```bash
-curl --user "$WALLET_RPC_USER:$WALLET_RPC_PASS" \
-  --data-binary '{"jsonrpc":"1.0","id":"obtc","method":"obtc.renew","params":[["TXID:VOUT"],0.5]}' \
-  -H 'content-type:text/plain;' \
-  http://127.0.0.1:19554/
-```
-
-Regtest uses the regtest wallet RPC port:
-
-```bash
-curl --user "$WALLET_RPC_USER:$WALLET_RPC_PASS" \
-  --data-binary '{"jsonrpc":"1.0","id":"obtc","method":"obtc.renew","params":[["TXID:VOUT"],0.5]}' \
-  -H 'content-type:text/plain;' \
-  http://127.0.0.1:29554/
-```
-
-Optional parameters:
-
-- target address;
-- max fee rate;
-- min confirmations.
-
-After confirmation, rerun `obtc.getexpiry` and verify that the renewal output is
-a new UTXO with a new create height and expiry height.
+`obtc.renew` takes explicit `["TXID:VOUT"]` inputs, one target amount in
+coins and optional target address, fee rate in coins per kB and minimum
+confirmations. An omitted destination creates a wallet address. Use the
+[single-output procedure](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md#renew-one-active-test-output)
+for unlocking, submission, relocking and confirmation checks. A transaction
+ID alone does not establish renewal.
 
 ## Execute Renewall
 
-Non-dry-run `renewall` requires a synced funded wallet and signer access:
+A controlled batch requires a synced funded test wallet and a supported
+signer. `--walletpass` passes sensitive data via process arguments. Avoid
+shared hosts and keep secrets out of logs, commands saved in shell history
+and support requests. The CLI does not support a `publish_only` backend.
 
-```bash
-renewall \
-  --connect=127.0.0.1:19556 \
-  --notls \
-  --walletpass "$WALLET_PRIVATE_PASSPHRASE" \
-  --amount 0.5 \
-  --limit 5 \
-  --maxfeerate 0.00005 \
-  --minconf 1
-```
-
-Regtest execution uses the regtest agent listener:
-
-```bash
-renewall \
-  --connect=127.0.0.1:29556 \
-  --notls \
-  --walletpass "$WALLET_PRIVATE_PASSPHRASE" \
-  --amount 0.5 \
-  --limit 5 \
-  --maxfeerate 0.00005 \
-  --minconf 1
-```
-
-The command should:
-
-1. read wallet state;
-2. query expiry risk;
-3. issue a renewal capability;
-4. open a signer session;
-5. preview one renewal per selected outpoint;
-6. submit successful previews;
-7. close the signer session and revoke the capability.
+- `--limit` caps displayed candidates in dry runs and successful submissions
+  during execution. Zero removes this cap. After individual failures the CLI
+  can consider later candidates that the dry run did not display.
+- Individual preview and submit errors appear on stderr. By default they
+  allow the run to complete with a zero exit status. `--strict-exit` keeps
+  scanning the current batch, then exits nonzero on any such failure and
+  stops scheduled repeats. Review `renewed`, `failed` and `unattempted`.
+- Neither mode reverses successful transactions. Check wallet history,
+  the destination and change before retrying an ambiguous result.
+- Agent integrations must provide explicit, distinct outpoints for
+  `ReserveUtxos` and `PreviewRenewal`. Pass the matching `reservation_id`
+  for a leased selection. Preview, signing and publication each check
+  that the required lease remains active. After release or expiry, inspect
+  the current wallet state and create a fresh selection.
 
 ## Configure Auto-Renew
 
-Auto-renew is disabled by default and is not recommended as an MC1 operator
-path. The example below is only for controlled regtest/testnet rehearsal when
-the test objective is specifically auto-renew behavior:
+Automatic renewal is disabled by default. Keep it off outside a specific
+test of the scheduler. The default trigger range of 25,920–52,560 blocks
+cannot select ordinary 144-block lab outputs or the oldest inherited
+outputs at the fork. The wallet warns about unreachable windows and does
+not widen them. For a short-lifetime lab, review an explicit range such as
+`autorenewwindowstart=144` and `autorenewwindowend=13`.
 
-```bash
-obtcwallet --obtctestnet \
-  --rpcconnect=127.0.0.1:19528 \
-  --btcdusername=testuser \
-  --btcdpassword=testpass \
-  --username=walletuser \
-  --password=walletpass \
-  --rpclisten=127.0.0.1:19554 \
-  --experimentalrpclisten=127.0.0.1:19556 \
-  --noclienttls \
-  --noservertls \
-  --autorenew=1 \
-  --autorenewamount=0.5 \
-  --autorenewinterval=30m \
-  --autorenewfailurebackoff=15m \
-  --autorenewwindowstart=52560 \
-  --autorenewwindowend=25920 \
-  --autorenewmaxutxos=10 \
-  --autorenewmaxfeerate=5000 \
-  --autorenewmaxrenewamountperrun=2.5
-```
-
-Expected safety properties:
-
-- no run happens when `--autorenew=0`;
-- amount must be greater than zero when enabled;
-- window bounds must be valid;
-- max UTXOs and per-run amount budget cap candidate count;
-- failures set backoff before the next run;
-- locked wallet skips execution.
-
-## Logs
-
-Review wallet logs for:
-
-- candidate selection failures;
-- budget cap applied;
-- per-outpoint renewal failures with outpoint and reason;
-- run summary with candidate, success, and failure counts;
-- backoff active messages.
-
-Logs must not contain private keys, seed words, or wallet passphrases.
-
-## Common Errors
-
-| Error | Action |
-|---|---|
-| `wallet chain state is not synced` | Wait for the wallet and node to sync. |
-| `outpoints must not be empty` | Provide at least one `TXID:VOUT`. |
-| `invalid outpoint format` | Use `txid:vout` format. |
-| `maxfeerate must be > 0` | Use a positive max fee rate or omit the option. |
-| `walletpass is required` | Provide passphrase for local signer execution. |
-| `publish_only signer backend` | Use external signing flow; `renewall` execution does not support publish-only. |
-| locked or decrypt-key failure | Unlock the wallet before signing; user-facing wording needs product review. |
-
-## Testnet/Regtest Only
-
-- funded renewal rehearsal;
-- non-dry-run `renewall`;
-- auto-renew scheduler observation;
-- failure injection and restart/backoff testing.
-
-## Not Recommended For Ordinary Users
-
-- manually selecting near-expiry UTXOs unless they understand confirmation risk;
-- renewing expired UTXOs without checking protocol behavior;
-- enabling auto-renew before funded testnet evidence exists;
-- running non-dry-run `renewall` without dry-run and fee review first.
+The scheduler takes `autorenewmaxfeerate` in sat per kB as construction input.
+The CLI takes `--maxfeerate` in coins per kB. Review the amount, per-run
+budget, confirmation policy, backoff and transaction count before testing.
+A configuration change invalidates pending timers. An in-flight send may
+still finish. See [scheduler safeguards](AUTO_RENEW_SAFETY_NOTES.md),
+[operator risks](WALLET_OPERATOR_RISK_REVIEW.md) and
+[coverage and evidence gaps](WALLET_LIFECYCLE_TESTS.md).

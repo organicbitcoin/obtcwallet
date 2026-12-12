@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/wire"
 )
@@ -196,5 +197,58 @@ func TestLimitAutoRenewCandidatesByBudgetDirect(t *testing.T) {
 
 	if got := limitAutoRenewCandidatesByBudget(candidates, renewAmount, 2000); len(got) != 2 {
 		t.Fatalf("expected budget to cap candidates to 2, got=%d", len(got))
+	}
+}
+
+func TestAutoRenewWindowWarnings(t *testing.T) {
+	for _, params := range []*chaincfg.Params{
+		&chaincfg.ObtcRegTestParams, &chaincfg.ObtcTestNetParams,
+		&chaincfg.ObtcMainNetParams, &chaincfg.ObtcMainNet72hParams,
+	} {
+		cfg := DefaultAutoRenewRuntimeConfig()
+		cfg.ExpiryWindowBlocks = chaincfg.GetExpiryParams(params).WindowBlocks
+		if warnings := autoRenewWindowWarnings(cfg, params); len(warnings) != 0 {
+			t.Fatalf("%s disabled: %v", params.Name, warnings)
+		}
+		cfg.Policy.Enabled = true
+		if warnings := autoRenewWindowWarnings(cfg, params); len(warnings) != 1 {
+			t.Fatalf("%s expected unreachable window warning: %v", params.Name, warnings)
+		}
+		cfg.Policy.WindowEndBlocks = 2
+		if warnings := autoRenewWindowWarnings(cfg, params); len(warnings) != 0 {
+			t.Fatalf("%s reachable window: %v", params.Name, warnings)
+		}
+		cfg.Policy.WindowStartBlocks, cfg.Policy.WindowEndBlocks = 1, 0
+		if warnings := autoRenewWindowWarnings(cfg, params); len(warnings) == 0 {
+			t.Fatalf("%s missing too-late warning", params.Name)
+		}
+	}
+}
+
+func TestAutoRenewConfigChangeInvalidatesTimer(t *testing.T) {
+	w := &Wallet{chainParams: &chaincfg.ObtcRegTestParams}
+	cfg := DefaultAutoRenewRuntimeConfig()
+	cfg.Policy.Enabled = true
+	cfg.Amount = 1_000
+	if err := w.ConfigureAutoRenew(cfg); err != nil {
+		t.Fatal(err)
+	}
+	old, changed := w.autoRenewConfigSnapshot()
+	if !old.Policy.Enabled || old.ExpiryWindowBlocks != 144 {
+		t.Fatalf("unexpected resolved policy: %+v", old)
+	}
+	cfg.Policy.Enabled = false
+	if err := w.ConfigureAutoRenew(cfg); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("prior timer remains active")
+	}
+	now := time.Now()
+	w.updateAutoRenewBackoff(old, now, 1)
+	if w.autoRenewBackoffRemaining(now) != 0 {
+		t.Fatal("stale run reintroduced backoff after disable")
 	}
 }

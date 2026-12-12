@@ -6,13 +6,18 @@ protocol specification.
 
 ## Scope
 
-The tests added in Plan 05 do not change consensus rules, wallet renewal
-semantics, default auto-renew behavior, signing models, or network parameters.
+These tests cover local wallet behavior. The [wallet reference](WALLET_RENEWAL_RUNBOOK.md)
+explains compatibility and [the operations guide](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md)
+covers funded test drills.
 
 ## Coverage Matrix
 
 | Area | Test | Coverage |
 |---|---|---|
+| Refund estimate | `TestProjectedReclaimMatchesOBTCInputRules` | Dust, threshold, rounding and large amounts. |
+| Balances | `TestSpendableViewsSkipExpiredOBTCUtxos` | Separates expired, spendable and unmined balances. |
+| Agent reservations | `TestReservedRenewalLookup`, `TestSelectedUnspentOutputsPolicy` | Uses a temporary regtest wallet with a mock backend for lease checks, signing, simulated submission and release. |
+| Renewal query | `TestRenewalQueryFiltersBeforeLimit`, `TestRenewAllTruncationWarning` | Applies optional server filters before truncation and warns if a result may be incomplete. |
 | `obtc.getexpiry` fields | `TestMakeGetExpiryResultLifecycleFieldMatrix` | Verifies outpoint, amount, create height, expiry height, blocks to expiry, days to expiry, status, dust risk, and renewal risk fields. |
 | `obtc.getexpiry` ordering and filters | Existing `TestMakeGetExpiryResultDirect`, `TestMakeGetExpiryResultLimitAndFilter`, `TestMakeGetExpiryResultNearExpiryFields` | Verifies expiry/outpoint ordering, limit, before-height filtering, and near-expiry fields. |
 | `obtc.renew` parameter failures | `TestGetRenewDirectErrorsIncludeActionableReasons`, existing parse tests | Verifies empty/invalid outpoint, fee limit, amount, and minconf errors are surfaced before wallet interaction. |
@@ -37,10 +42,10 @@ semantics, default auto-renew behavior, signing models, or network parameters.
 Focused tests:
 
 ```bash
-go test ./wallet -run 'Test(RenewalSelectedOutpoint|AutoRenewBuildCandidates|AutoRenew|DefaultAutoRenew|ValidateAutoRenew|LimitAutoRenew|IsInAutoRenew|SelectAutoRenew|NormalizeAutoRenew)' -count=1 -v
+go test ./wallet -run 'Test(SelectedUnspent|SpendableViews|ProjectedReclaim|RenewalSelectedOutpoint|AutoRenewBuildCandidates|AutoRenew|DefaultAutoRenew|ValidateAutoRenew|LimitAutoRenew|IsInAutoRenew|SelectAutoRenew|NormalizeAutoRenew)' -count=1 -v
 go test ./rpc/legacyrpc -run 'Test(MakeGetExpiryResult|ParseRenew|GetRenew)' -count=1 -v
-go test ./rpc/rpcserver -run 'Test(BuildExpiryRiskItems|BuildPreviewDecisionReasons|ParseOutPointStringsUnique|WarningsFromExpiryRisks|PolicyVerdict)' -count=1 -v
-go test ./cmd/renewall -run 'Test(SelectOutpoints|RunRenewAllOnce|NewRenewFilter|ParseLoop|RPCConnect)' -count=1 -v
+go test ./rpc/rpcserver -run 'Test(ReservedRenewal|RenewalQuery|BuildExpiryRiskItems|BuildPreviewDecisionReasons|ParseOutPointStringsUnique|WarningsFromExpiryRisks|PolicyVerdict)' -count=1 -v
+go test ./cmd/renewall -run 'Test(RenewAllTruncation|SelectOutpoints|RunRenewAllOnce|NewRenewFilter|ParseLoop|RPCConnect)' -count=1 -v
 go test ./cmd/renewall -run 'TestRunRenewAllOnceReports' -count=1 -v
 ```
 

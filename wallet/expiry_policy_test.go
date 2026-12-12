@@ -157,3 +157,24 @@ func TestResolveExpiryPolicyNilParams(t *testing.T) {
 		t.Fatalf("expected fallback warnings")
 	}
 }
+
+func TestProjectedReclaimMatchesOBTCInputRules(t *testing.T) {
+	t.Parallel()
+	p, _ := ResolveExpiryPolicy(&chaincfg.ObtcRegTestParams)
+	for _, tc := range []struct {
+		amount, refund int64
+		risk           bool
+	}{
+		{0, 0, true}, {1, 0, true}, {719, 0, true}, {720, 504, true},
+		{1027, 719, true}, {1028, 720, false}, {1029, 721, false},
+		{2_100_000_000_000_000, 1_470_000_000_000_000, false},
+	} {
+		if got := p.ProjectedReclaimSat(tc.amount); got != tc.refund {
+			t.Fatalf("amount %d: refund %d, want %d", tc.amount, got, tc.refund)
+		}
+		info, err := p.ExpiryInfo(120, 130, tc.amount)
+		if err != nil || info.DustRisk != tc.risk {
+			t.Fatalf("amount %d: risk %v, want %v, err %v", tc.amount, info.DustRisk, tc.risk, err)
+		}
+	}
+}

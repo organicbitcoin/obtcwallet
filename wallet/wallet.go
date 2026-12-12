@@ -176,7 +176,7 @@ type Wallet struct {
 
 	autoRenewMu             sync.Mutex
 	autoRenewCfg            AutoRenewRuntimeConfig
-	autoRenewConfigured     bool
+	autoRenewChanged        chan struct{} // Closed on reconfiguration, nil before first config.
 	autoRenewLoopRunning    bool
 	autoRenewNextAllowedRun time.Time
 }
@@ -204,7 +204,7 @@ func (w *Wallet) Start() {
 	go w.walletLocker()
 
 	w.autoRenewMu.Lock()
-	if w.autoRenewConfigured && w.autoRenewCfg.Policy.Enabled {
+	if w.autoRenewChanged != nil && w.autoRenewCfg.Policy.Enabled {
 		w.startAutoRenewLoopLocked()
 	}
 	w.autoRenewMu.Unlock()
@@ -1708,12 +1708,13 @@ func (w *Wallet) CalculateBalance(confirms int32) (btcutil.Amount, error) {
 	return balance, err
 }
 
-// Balances records total, spendable (by policy), and immature coinbase
-// reward balance amounts.
+// Balances records total, spendable (by policy), unmined and immature
+// coinbase amounts. These categories may overlap when minconf is zero.
 type Balances struct {
 	Total          btcutil.Amount
 	Spendable      btcutil.Amount
 	ImmatureReward btcutil.Amount
+	Unconfirmed    btcutil.Amount
 }
 
 // CalculateAccountBalances sums the amounts of all unspent transaction
@@ -1750,6 +1751,9 @@ func (w *Wallet) CalculateAccountBalances(account uint32, confirms int32) (Balan
 			}
 
 			bals.Total += output.Amount
+			if output.Height == -1 {
+				bals.Unconfirmed += output.Amount
+			}
 			if IsExpiredForSpending(w.chainParams, output.Height, syncBlock.Height) {
 				continue
 			}

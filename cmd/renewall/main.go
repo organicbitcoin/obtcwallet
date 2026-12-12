@@ -51,6 +51,7 @@ var opts = struct {
 	TargetAddress     string  `long:"target-address" description:"Optional target address for renew outputs"`
 	MaxFeeRate        float64 `long:"maxfeerate" description:"Optional max fee rate in BTC/KB (0 means wallet default)" default:"0"`
 	MinConf           int32   `long:"minconf" description:"Optional minimum confirmations" default:"0"`
+	StrictExit        bool    `long:"strict-exit" description:"Report a failed run if any renewal preview or submission fails"`
 	DryRun            bool    `long:"dry-run" description:"Only print selected outpoints without signing or publishing"`
 	WindowStart       int32   `long:"window-start" description:"Optional upper bound of blocks_to_expiry (requires --window-end)" default:"-1"`
 	WindowEnd         int32   `long:"window-end" description:"Optional lower bound of blocks_to_expiry (requires --window-start)" default:"-1"`
@@ -66,15 +67,6 @@ type getExpiryItem struct {
 	OutPoint       string
 	Status         string
 	BlocksToExpiry int32
-}
-
-type renewFilter struct {
-	includeExpired    bool
-	includeNearExpiry bool
-	nearExpiryBlocks  int32
-	useWindow         bool
-	windowStart       int32
-	windowEnd         int32
 }
 
 type loopConfig struct {
@@ -142,77 +134,22 @@ type executionSession struct {
 	signerSession string
 }
 
-func shouldRenew(status string, includeExpired bool) bool {
-	if status == "expiring" {
-		return true
-	}
-	return includeExpired && status == "expired"
-}
-
 func newRenewFilter(includeExpired, includeNearExpiry bool, windowStart,
-	windowEnd, nearExpiryBlocks int32) (renewFilter, error) {
-
-	if nearExpiryBlocks < 0 {
-		return renewFilter{}, fmt.Errorf("near-expiry-blocks must be >= 0")
+	windowEnd, nearExpiryBlocks int32) (*pb.RenewalFilter, error) {
+	if (windowStart >= 0) != (windowEnd >= 0) {
+		return nil, fmt.Errorf("window-start and window-end must be set together")
 	}
-
-	hasStart := windowStart >= 0
-	hasEnd := windowEnd >= 0
-
-	if hasStart != hasEnd {
-		return renewFilter{}, fmt.Errorf("window-start and window-end must be set together")
+	f := &pb.RenewalFilter{IncludeExpired: includeExpired, IncludeNearExpiry: includeNearExpiry, NearExpiryBlocks: nearExpiryBlocks, UseWindow: windowStart >= 0, WindowStart: windowStart, WindowEnd: windowEnd}
+	if err := f.Validate(); err != nil {
+		return nil, err
 	}
-
-	if !hasStart {
-		return renewFilter{
-			includeExpired:    includeExpired,
-			includeNearExpiry: includeNearExpiry,
-			nearExpiryBlocks:  nearExpiryBlocks,
-		}, nil
-	}
-
-	if windowStart < windowEnd {
-		return renewFilter{}, fmt.Errorf("window-start must be >= window-end")
-	}
-
-	return renewFilter{
-		includeExpired:    includeExpired,
-		includeNearExpiry: includeNearExpiry,
-		nearExpiryBlocks:  nearExpiryBlocks,
-		useWindow:         true,
-		windowStart:       windowStart,
-		windowEnd:         windowEnd,
-	}, nil
+	return f, nil
 }
 
-func (f renewFilter) skipsNearExpiry(it getExpiryItem) bool {
-	return !f.includeNearExpiry &&
-		it.Status != "expired" &&
-		it.BlocksToExpiry <= f.nearExpiryBlocks
-}
-
-func (f renewFilter) shouldRenewItem(it getExpiryItem) bool {
-	if f.skipsNearExpiry(it) {
-		return false
-	}
-
-	if f.useWindow {
-		if it.BlocksToExpiry > f.windowStart || it.BlocksToExpiry < f.windowEnd {
-			return false
-		}
-		if !f.includeExpired && it.Status == "expired" {
-			return false
-		}
-		return true
-	}
-
-	return shouldRenew(it.Status, f.includeExpired)
-}
-
-func selectOutpoints(items []getExpiryItem, limit int, filter renewFilter) []string {
+func selectOutpoints(items []getExpiryItem, limit int, filter *pb.RenewalFilter) []string {
 	out := make([]string, 0, len(items))
 	for _, it := range items {
-		if !filter.shouldRenewItem(it) {
+		if !filter.Matches(it.Status, it.BlocksToExpiry) {
 			continue
 		}
 		out = append(out, it.OutPoint)
@@ -472,7 +409,7 @@ func revokeCapability(client agentWalletClient, capabilityID string,
 	return nil
 }
 
-func runRenewAllOnce(client agentWalletClient, filter renewFilter,
+func runRenewAllOnce(client agentWalletClient, filter *pb.RenewalFilter,
 	stdout, stderr io.Writer) error {
 
 	ctx, cancel := withRPCTimeout()
@@ -496,12 +433,18 @@ func runRenewAllOnce(client agentWalletClient, filter renewFilter,
 		AccountNumber:    opts.AccountNumber,
 		MinConfirmations: opts.MinConf,
 		Limit:            uint32(opts.FetchLimit),
+		RenewalFilter:    filter,
 	})
 	cancel()
 	if err != nil {
 		return fmt.Errorf("GetExpiryRisk failed: %w", err)
 	}
 	printWarnings(stderr, "[expiry-risk] ", expiryResp.GetMeta().GetWarnings())
+
+	if expiryResp.GetTruncated() || (!expiryResp.GetRenewalFilterApplied() &&
+		len(expiryResp.GetItems()) >= opts.FetchLimit) {
+		fmt.Fprintln(stderr, "[expiry-risk] result may be incomplete, increase --fetchlimit or update the wallet server")
+	}
 
 	candidates := selectOutpoints(
 		expiryItemsFromResponse(expiryResp.GetItems()),
@@ -543,7 +486,7 @@ func runRenewAllOnce(client agentWalletClient, filter renewFilter,
 	}
 	defer closeExecutionSession(client, session, stderr)
 
-	renewed := 0
+	renewed, failed := 0, 0
 	for i, outpoint := range candidates {
 		if opts.BatchLimit > 0 && renewed >= opts.BatchLimit {
 			break
@@ -568,6 +511,7 @@ func runRenewAllOnce(client agentWalletClient, filter renewFilter,
 		})
 		cancel()
 		if err != nil {
+			failed++
 			fmt.Fprintf(stderr, "[%d/%d] preview failed for %s: %v\n",
 				i+1, len(candidates), outpoint, err)
 			continue
@@ -589,6 +533,7 @@ func runRenewAllOnce(client agentWalletClient, filter renewFilter,
 		})
 		cancel()
 		if err != nil {
+			failed++
 			fmt.Fprintf(stderr, "[%d/%d] renew failed for %s: %v\n",
 				i+1, len(candidates), outpoint, err)
 			continue
@@ -600,7 +545,13 @@ func runRenewAllOnce(client agentWalletClient, filter renewFilter,
 			submitResp.GetOperation().GetOperationId())
 		renewed++
 	}
-
+	if failed > 0 || opts.StrictExit {
+		summary := fmt.Sprintf("renewal results: renewed=%d failed=%d unattempted=%d", renewed, failed, len(candidates)-renewed-failed)
+		if opts.StrictExit && failed > 0 {
+			return fmt.Errorf("%s", summary)
+		}
+		fmt.Fprintln(stderr, summary)
+	}
 	return nil
 }
 
@@ -616,8 +567,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "limit must be >= 0")
 		os.Exit(1)
 	}
-	if opts.FetchLimit <= 0 {
-		fmt.Fprintln(os.Stderr, "fetchlimit must be > 0")
+	if opts.FetchLimit <= 0 || uint64(opts.FetchLimit) > uint64(^uint32(0)) {
+		fmt.Fprintln(os.Stderr, "fetchlimit must be between 1 and 4294967295")
 		os.Exit(1)
 	}
 
@@ -642,7 +593,7 @@ func main() {
 
 	for run := 1; ; run++ {
 		if err := runRenewAllOnce(client, filter, os.Stdout, os.Stderr); err != nil {
-			if loopCfg.interval == 0 {
+			if loopCfg.interval == 0 || opts.StrictExit {
 				fmt.Fprintf(os.Stderr, "%v\n", err)
 				os.Exit(1)
 			}
