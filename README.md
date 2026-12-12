@@ -1,5 +1,7 @@
 # OBTCWallet
 
+[OBTC handbook](https://github.com/organicbitcoin/obtcd/blob/master/docs/index.md) · [Wallet operations](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md) · [Wallet reference](docs/README.md)
+
 OBTC is a Bitcoin-derived lifecycle-money experiment. This repository contains
 the wallet path for OBTC expiry inspection, renewal workflows, and testnet
 engineering previews.

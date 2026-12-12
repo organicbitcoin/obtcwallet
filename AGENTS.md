@@ -9,31 +9,29 @@ obtcwallet/ (repo root)
   rpcserver.go          # wallet RPC entry point
 
   wallet/               # core wallet logic
-    (planned)
     expiry.go           # expiry status calculation and filtering
-    renew.go            # renewal transaction construction and submission
-    policy.go           # optional auto-renew policy
+    expiry_policy.go    # network-specific wallet projections
+    autorenew.go        # opt-in auto-renew scheduler
 
   waddrmgr/             # address, key, and account management
   wtxmgr/               # transaction history and UTXO management
   walletdb/             # wallet database abstraction
 
   rpc/                  # RPC-related modules
-    (planned)
-    obtc/               # obtc.getexpiry / obtc.renew
+    legacyrpc/          # obtc.getexpiry / obtc.renew
+    rpcserver/          # AgentWalletService
 
   cmd/                  # command-line programs
     dropwtxmgr/
     sweepaccount/
-    (planned)
-    renew-all/          # batch renewal entry point
+    renewall/           # batch renewal entry point
 
   chain/                # chain backend integration
   netparams/            # network parameter adapters
   internal/             # internal shared modules
 
   docs/
-    phase5_execution_plan.md
+    README.md
     phase5-validation.md
 
   scripts/              # helper scripts
@@ -42,7 +40,7 @@ obtcwallet/ (repo root)
 
 ## Notes
 
-- The layout above is a recommended placement guide and mixes implemented and planned work.
+- The layout above lists the main wallet and renewal components.
 - If the live repository layout differs, treat the repository state as the source of truth and update this file when needed.
 - Keep new modules grouped by responsibility instead of adding unrelated files at the repository root.
 

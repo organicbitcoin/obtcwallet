@@ -17,6 +17,12 @@ default unless a release plan explicitly changes that policy.
 | Amount | 0, invalid when enabled |
 | Max renewal amount per run | 0, unlimited |
 
+The default 25,920–52,560 block range misses the 144-block lifetime
+on regtest and testnet. It also misses inherited outputs expiring at
+activation. Review the [wallet reference](WALLET_RENEWAL_RUNBOOK.md#configure-auto-renew)
+before selecting a lab window. An unreachable-window warning leaves the
+configured limits intact.
+
 ## Safety Boundaries
 
 - `autorenewamount` must be greater than zero when enabled.
@@ -35,6 +41,8 @@ default unless a release plan explicitly changes that policy.
 
 | Test | Proof |
 |---|---|
+| `TestAutoRenewWindowWarnings` | Warns for unreachable ordinary or inherited windows only when enabled. |
+| `TestAutoRenewConfigChangeInvalidatesTimer` | A configuration update invalidates an earlier timer and stale failure state. |
 | `TestDefaultAutoRenewPolicyDirect` | The policy is disabled by default. |
 | `TestDefaultAutoRenewRuntimeConfigDirect` | Runtime defaults are positive and disabled. |
 | `TestAutoRenewRuntimeConfigFromOptionsDisabled` | CLI config keeps auto-renew disabled by default. |
