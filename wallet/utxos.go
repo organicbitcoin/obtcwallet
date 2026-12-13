@@ -41,6 +41,15 @@ func (p *OutputSelectionPolicy) meetsRequiredConfs(txHeight,
 	return hasMinConfs(p.RequiredConfirmations, txHeight, curHeight)
 }
 
+// IsImmatureCoinbase reports whether the network's coinbase maturity rule
+// prevents spending an output at the next block. This check is independent
+// of the caller's minimum confirmation policy.
+func (w *Wallet) IsImmatureCoinbase(output *TransactionOutput, tipHeight int32) bool {
+	return output.OutputKind == OutputKindCoinbase && !hasMinConfs(
+		int32(w.chainParams.CoinbaseMaturity), output.ContainingBlock.Height, tipHeight,
+	)
+}
+
 // UnspentOutputs fetches all unspent outputs from the wallet that match rules
 // described in the passed policy.
 func (w *Wallet) UnspentOutputs(policy OutputSelectionPolicy) ([]*TransactionOutput, error) {

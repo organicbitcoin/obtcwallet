@@ -444,7 +444,11 @@ func (w *Wallet) buildAutoRenewCandidates(cfg AutoRenewRuntimeConfig) ([]autoRen
 	candidates := make([]autoRenewCandidate, 0, len(outputs))
 	for _, out := range outputs {
 		createHeight := out.ContainingBlock.Height
-		if createHeight < 0 {
+		// UnspentOutputs already excludes leases. Apply the remaining
+		// lock and maturity checks before a credit can consume a slot.
+		if createHeight < 0 || w.IsImmatureCoinbase(out, tipHeight) ||
+			w.LockedOutpoint(out.OutPoint) {
+
 			continue
 		}
 
