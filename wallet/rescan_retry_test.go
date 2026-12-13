@@ -11,9 +11,11 @@ import (
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/chain"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/btcsuite/btcwallet/wtxmgr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -177,5 +179,31 @@ func TestRescanBatchMergeOutpoints(t *testing.T) {
 		if ops != nil {
 			require.Contains(t, batch.outpoints, first)
 		}
+	}
+}
+
+func TestRescanCreditWithoutAddress(t *testing.T) {
+	// A wallet credit can parse as a script without yielding an address.
+	// Reject the whole request before submitting a partial watch set.
+	quit := make(chan struct{})
+	close(quit)
+	w := &Wallet{chainParams: &chaincfg.ObtcRegTestParams, quit: quit}
+	start := &waddrmgr.BlockStamp{}
+	good := wtxmgr.Credit{PkScript: append([]byte{txscript.OP_0, txscript.OP_DATA_20}, make([]byte, 20)...)}
+	require.ErrorIs(t, w.rescanWithTarget(nil, []wtxmgr.Credit{good}, start), ErrWalletShuttingDown)
+	for _, tc := range []struct {
+		name   string
+		script []byte
+	}{
+		{"empty", nil},
+		{"null data", []byte{txscript.OP_RETURN, txscript.OP_0}},
+		{"nonstandard", []byte{txscript.OP_TRUE}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := wtxmgr.Credit{OutPoint: wire.OutPoint{Index: 1}, PkScript: tc.script}
+			err := w.rescanWithTarget(nil, []wtxmgr.Credit{good, bad}, start)
+			require.ErrorContains(t, err, "no address")
+			require.ErrorContains(t, err, bad.OutPoint.String())
+		})
 	}
 }

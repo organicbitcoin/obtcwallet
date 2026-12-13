@@ -5,6 +5,7 @@
 package wallet
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -315,6 +316,11 @@ func (w *Wallet) rescanWithTarget(addrs []btcutil.Address,
 			return err
 		}
 
+		// A parsed script may still have no address. Silently skipping
+		// this credit would leave its spends outside the watch set.
+		if len(outputAddrs) == 0 {
+			return fmt.Errorf("cannot rescan output %v: script has no address", output.OutPoint)
+		}
 		outpoints[output.OutPoint] = outputAddrs[0]
 	}
 
