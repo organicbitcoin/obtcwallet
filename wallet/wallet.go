@@ -293,9 +293,11 @@ func (w *Wallet) Stop() {
 		return
 	}
 
-	<-w.endRecovery()
+	// Publish shutdown before checking for recovery. A sync worker
+	// registering after this point must see the closed quit channel.
 	w.started = false
 	close(w.quit)
+	<-w.endRecovery()
 	w.chainClientLock.Lock()
 	if w.chainClient != nil {
 		w.chainClient.Stop()
@@ -706,6 +708,11 @@ func (w *Wallet) recovery(chainClient chain.Interface,
 	syncer := &recoverySyncer{done: make(chan struct{})}
 	w.recovering.Store(syncer)
 	defer close(syncer.done)
+	// Pair registration with Stop's shutdown check. Either Stop sees
+	// this syncer, or we observe shutdown before touching the manager.
+	if w.ShuttingDown() {
+		return ErrWalletShuttingDown
+	}
 
 	// We'll initialize the recovery manager with a default batch size of
 	// 2000.
