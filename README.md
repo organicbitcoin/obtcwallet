@@ -95,21 +95,31 @@ OBTC operation.
 
 ## Requirements
 
-- Go 1.24.6 or newer
-- Git
-- A compatible `obtcd` checkout for OBTC testnet runs:
-  <https://github.com/organicbitcoin/obtcd>
+Use Git and Go 1.24.6 or newer. The [wallet module](go.mod) resolves
+`github.com/btcsuite/btcd` to **`../obtcd`** at build time. Keep both
+repositories in sibling directories even when building just the wallet.
+See the [shared build guide](https://github.com/organicbitcoin/obtcd/blob/master/docs/engineering.md#build-both-programs)
+for node binaries and paired revision checks.
 
 ## Build
 
+Start in an empty directory. If both repositories are already present, run
+the commands after `cd obtcwallet` from the wallet checkout.
+
 ```bash
+git clone https://github.com/organicbitcoin/obtcd.git
 git clone https://github.com/organicbitcoin/obtcwallet.git
 cd obtcwallet
-
+git rev-parse HEAD
+git -C ../obtcd rev-parse HEAD
+go list -m -f '{{.Dir}}' github.com/btcsuite/btcd
 go build -o ./btcwallet .
 go build -o ./renewall ./cmd/renewall
 go build -o ./walletapp ./cmd/walletapp
 ```
+
+Check that the printed module directory is the intended node checkout.
+These commands build the binaries without starting either program.
 
 MC1 is source-only, so no project-built wallet archive or project `SHA256SUMS`
 is distributed for this release scope. To produce a local checksumed artifact
@@ -121,76 +131,22 @@ scripts/release/build_release_artifacts.sh --version technical-review-dev
 
 ## Test
 
-The full upstream wallet test matrix can require external Bitcoin node
-dependencies. For the current OBTC engineering preview, use the scoped local
-gate:
-
-```bash
-go test $(go list ./... | grep -v github.com/btcsuite/btcwallet/chain) -count=1
-```
+Follow the [wallet test instructions](CONTRIBUTING.md#test-the-wallet) for
+the root module, nested libraries and optional Bitcoin Core regtest fixture.
 
 ## Minimal OBTC testnet flow
 
-Start an OBTC testnet node:
+1. Follow the [public testnet self-test](https://github.com/organicbitcoin/obtcd/blob/master/docs/limited-public-testnet-user-test.md)
+   to verify the node and check the test coin request procedure.
+2. Use the [wallet operations guide](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md)
+   to create a fresh wallet, connect over loopback, inspect expiry and preview
+   a batch. A dry run requires no wallet passphrase.
+3. For the optional UI, keep the wallet running. Set
+   `OBTC_WALLET_RPC_USER` and `OBTC_WALLET_RPC_PASS` locally to the wallet
+   RPC credentials. Keep the private wallet passphrase separate.
 
 ```bash
-btcd --obtctestnet \
-  --listen=0.0.0.0:19527 \
-  --rpclisten=127.0.0.1:19528 \
-  --rpcuser=testuser \
-  --rpcpass=testpass \
-  --txindex \
-  --expiryindex \
-  --notls
-```
-
-Create the wallet:
-
-```bash
-./btcwallet --create --obtctestnet
-```
-
-Start the wallet and connect it to `obtcd`:
-
-```bash
-./btcwallet --obtctestnet \
-  --rpcconnect=127.0.0.1:19528 \
-  --btcdusername=testuser \
-  --btcdpassword=testpass \
-  --username=walletuser \
-  --password=walletpass \
-  --experimentalrpclisten=127.0.0.1:19556 \
-  --noclienttls \
-  --noservertls
-```
-
-Query expiry state through the legacy wallet RPC:
-
-```bash
-curl --user walletuser:walletpass \
-  -H 'content-type: text/plain;' \
-  --data-binary '{"jsonrpc":"1.0","id":"obtc","method":"obtc.getexpiry","params":[10]}' \
-  http://127.0.0.1:19554/
-```
-
-Exercise the batch renewal selector without signing or publishing:
-
-```bash
-./renewall \
-  --connect=127.0.0.1:19556 \
-  --walletpass='<private-passphrase>' \
-  --amount=0.5 \
-  --notls \
-  --dry-run
-```
-
-Run the local wallet UI:
-
-```bash
-./walletapp \
-  --wallet-rpc=http://127.0.0.1:19554/ \
-  --wallet-user=walletuser \
-  --wallet-pass=walletpass
+./walletapp --wallet-rpc=http://127.0.0.1:19554/
 ```
 
 Open <http://127.0.0.1:19580/>.  The app is a local operator panel for an

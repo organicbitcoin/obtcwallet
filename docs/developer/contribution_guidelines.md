@@ -1,3 +1,7 @@
+The [OBTCWallet contributor guide](../../CONTRIBUTING.md) covers the current
+build, testing and review process. This reference retains upstream Go style
+and development practices.
+
 # Table of Contents
 1. [Minimum Recommended Skillset](#minimum-recommended-skillset)
 1. [Required Reading](#required-reading)
@@ -9,14 +13,12 @@
    1. [Ideal Git Commit Structure](#ideal-git-commit-structure)
    1. [Sign Your Git Commits](#sign-your-git-commits)
    1. [Code Spacing and formatting](#code-spacing-and-formatting)
-   1. [Pointing to Remote Dependent Branches in Go Modules](#pointing-to-remote-dependent-branches-in-go-modules)
    1. [Use of Log Levels](#use-of-log-levels)
    1. [Use of Golang submodules](#use-of-golang-submodules)
 1. [Code Approval Process](#code-approval-process)
    1. [Code Review](#code-review)
    1. [Rework Code (if needed)](#rework-code-if-needed)
    1. [Acceptance](#acceptance)
-   1. [Review Bot](#review-bot)
 1. [Contribution Standards](#contribution-standards)
    1. [Contribution Checklist](#contribution-checklist)
    1. [Licensing of Contributions](#licensing-of-contributions)
@@ -50,7 +52,6 @@ areas mentioned below.
 
 - A reasonable understanding of bitcoin at a high level (see the
   [Required Reading](#required-reading) section for the original white paper)
-- A reasonable understanding of the Bitcoin at a high level
 - Experience in some type of C-like language
 - An understanding of data structures and their performance implications
 - Familiarity with unit testing
@@ -310,13 +311,8 @@ Examples of common patterns w.r.t commit structures within the project:
     individual commits that begin to integrate the functionality within the
     codebase.
 
-  * If a PR only fixes a trivial issue, such as updating documentation on a
-    small scale, fix typos, or any changes that do not modify the code, the
-    commit message of the HEAD commit of the PR should end with `[skip ci]` to
-    skip the CI checks. When pushing to such an existing PR, the latest commit
-    being pushed should end with `[skip ci]` as to not inadvertently trigger the
-    CI checks.
-    
+  * Keep CI enabled for documentation updates so required checks can run.
+
 ## Sign your git commits
 
 When contributing to `btcwallet` it is recommended to sign your git commits.
@@ -403,24 +399,10 @@ etc) should lead to an `error` log.
 
 ## Use of Golang submodules
 
-Changes to packages that are their own submodules (e.g. they contain a `go.mod`
-and `go.sum` file, for example `walletdb/go.mod`) require a specific process.
-We want to avoid the use of local replace directives in the root `go.mod`,
-therefore changes to a submodule are a bit involved.
-
-The main process for updating and then using code in a submodule is as follows:
-
- - Create a PR for the changes to the submodule itself (e.g. edit something in
-   the `tor` package)
-
- - Wait for the PR to be merged and a new tag (for example `walletdb/v1.0.x`)
-   to be pushed.
-
- - Create a second PR that bumps the updated submodule in the root `go.mod` and
-   uses the new functionality in the main module.
-
-Of course the two PRs can be opened at the same time and be built on top of
-each other. But the merge and tag push order should always be maintained.
+The root module intentionally resolves the node through `../obtcd`.
+Use the [nested module test script](../../scripts/test-nested-modules.sh)
+to exercise local libraries in a temporary Go workspace. Record both
+checkout revisions and keep temporary replacements out of release builds.
 
 # Code Approval Process
 
@@ -484,29 +466,18 @@ This process will continue until the code is finally accepted.
 
 ## Acceptance
 
-Once your code is accepted, it will be integrated with the master branch. After
-2+ (sometimes 1) LGTM's (approvals) are given on a PR, it's eligible to land in
-master. At this final phase, it may be necessary to rebase the PR in order to
-resolve any conflicts and also squash fix up commits. Ideally, the set of
-[commits by new contributors are PGP signed](https://git-scm.com/book/en/v2/Git-Tools-Signing-Your-Work), 
-although this isn't a strong requirement (but we prefer it!). In order to keep
-these signatures intact, we prefer using merge commits. PR proposers can use
-`git rebase --signoff` to sign and rebase at the same time as a final step.
-
-Rejoice as you will now be listed as a [contributor](https://github.com/btcsuite/btcd/graphs/contributors)!
+Target the wallet repository's `master` branch. Check the current review
+and CI requirements on the pull request after pushing the latest commit.
 
 # Contribution Standards
 
 ## Contribution Checklist
 
-See [template](https://github.com/btcsuite/btcwallet/blob/master/.github/pull_request_template.md). 
+Use the [wallet PR template](../../.github/pull_request_template.md).
 
 ## Licensing of Contributions
-****
-All contributions must be licensed with the [MIT
-license](https://github.com/btcsuite/btcwallet/blob/master/LICENSE). This is
-the same license as all of the code found within `btcwallet`.
 
+See the [ISC License](../../LICENSE) in this repository.
 
 # Acknowledgements
 This document was heavily inspired by a [similar document outlining the code

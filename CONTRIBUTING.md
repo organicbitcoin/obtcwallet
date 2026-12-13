@@ -5,23 +5,28 @@ Start with the project-wide
 Documentation fixes, tests, reproducible testnet reports, and focused wallet
 improvements are welcome.
 
-Use Go 1.24.6 or newer. Build the public wallet entry points with:
+Follow the [wallet build steps](README.md#build) with a sibling
+`../obtcd` checkout. Run commands below in `obtcwallet`.
+
+## Test the wallet
+
+Use the same root-module selection as [wallet CI](.github/workflows/obtc-wallet-smoke.yml)
+and run the [nested module tests](scripts/test-nested-modules.sh) separately.
+The first command includes the chain package and skips only the fixture that
+needs Bitcoin Core.
 
 ```bash
-git clone https://github.com/organicbitcoin/obtcwallet.git
-cd obtcwallet
-go build -o ./btcwallet .
-go build -o ./renewall ./cmd/renewall
-go build -o ./walletapp ./cmd/walletapp
+go test -mod=readonly ./... -count=1 -skip '^TestBitcoindEvents$'
+bash scripts/test-nested-modules.sh
 ```
 
-Run the tests relevant to the change. The repository's current scoped local
-gate excludes the upstream chain package, whose tests may be timing-sensitive
-or require additional dependencies:
+For the full root suite, put `bitcoind` on your PATH and run
+`go test -mod=readonly ./... -count=1`. The external fixture uses temporary
+regtest directories and local peers. Keep the nested module step in both
+cases. See the [wallet test matrix](WALLET_LIFECYCLE_TESTS.md#commands)
+for focused checks.
 
-```bash
-go test $(go list ./... | grep -v github.com/btcsuite/btcwallet/chain) -count=1
-```
+## Submit a change
 
 Record the operating system, `go version`, wallet and node commit hashes, exact
 commands, and results. Do not claim a full test pass when any package was

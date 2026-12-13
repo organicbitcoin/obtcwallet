@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: OBTC public testnet guide
-    url: https://github.com/organicbitcoin/obtcd/blob/master/docs/public-testnet-user-test.md
+    url: https://github.com/organicbitcoin/obtcd/blob/master/docs/limited-public-testnet-user-test.md
     about: Start here for the supported node and wallet testnet flow.
   - name: OBTC node repository
     url: https://github.com/organicbitcoin/obtcd/issues/new/choose
