@@ -9,6 +9,7 @@ import (
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/btcsuite/btcwallet/waddrmgr"
+	"github.com/btcsuite/btcwallet/wtxmgr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -136,4 +137,69 @@ func TestAutoRenewBuildCandidatesAppliesWindowAmountCapAndOrder(t *testing.T) {
 	}, candidates[1].outpoint)
 	require.EqualValues(t, 110, candidates[1].blocksToExpiry)
 	require.EqualValues(t, 6_000, candidates[1].amountSat)
+}
+
+// A blocked credit must never consume the only slot or renewal budget.
+// The policy window here is explicit even on the compatibility network.
+func TestAutoRenewEligibilityBeforeCaps(t *testing.T) {
+	for _, params := range []*chaincfg.Params{
+		&chaincfg.ObtcRegTestParams, &chaincfg.ObtcTestNetParams, &chaincfg.TestNet3Params,
+	} {
+		t.Run(params.Name, func(t *testing.T) {
+			w, cleanup := testWalletWithChainParams(t, params)
+			defer cleanup()
+
+			const created = int32(120)
+			matureTip := created + int32(params.CoinbaseMaturity) - 1
+			setWalletSyncedTo(t, w, matureTip-1)
+			addr, err := w.CurrentAddress(0, waddrmgr.KeyScopeBIP0084)
+			require.NoError(t, err)
+			script, err := txscript.PayToAddrScript(addr)
+			require.NoError(t, err)
+			add := func(height int32, inputIndex uint32) wire.OutPoint {
+				t.Helper()
+				tx := &wire.MsgTx{
+					TxIn:  []*wire.TxIn{{PreviousOutPoint: wire.OutPoint{Index: inputIndex}}},
+					TxOut: []*wire.TxOut{wire.NewTxOut(100_000, script)},
+				}
+				addUtxoAtHeight(t, w, tx, height)
+				return wire.OutPoint{Hash: tx.TxHash()}
+			}
+			locked := add(created-2, 1)
+			leased := add(created-1, 2)
+			reward := add(created, wire.MaxPrevOutIndex)
+			free := add(created+1, 3)
+			w.LockOutpoint(locked)
+			_, err = w.LeaseOutput(wtxmgr.LockID{1}, leased, time.Minute)
+			require.NoError(t, err)
+
+			cfg := DefaultAutoRenewRuntimeConfig()
+			cfg.Policy.Enabled = true
+			cfg.ExpiryWindowBlocks = 144
+			cfg.Policy.WindowStartBlocks, cfg.Policy.WindowEndBlocks = 144, 2
+			cfg.Amount, cfg.MaxRenewAmountPerRun = 10_000, 10_000
+			check := func(want wire.OutPoint) {
+				t.Helper()
+				for _, limit := range []int{1, 4} {
+					cfg.Policy.MaxUtxosPerRun = limit
+					got, err := w.buildAutoRenewCandidates(cfg)
+					require.NoError(t, err)
+					got = limitAutoRenewCandidatesByBudget(got, cfg.Amount, cfg.MaxRenewAmountPerRun)
+					require.Len(t, got, 1)
+					require.Equal(t, want, got[0].outpoint)
+				}
+			}
+			check(free)
+			setWalletSyncedTo(t, w, matureTip)
+			check(reward)
+			setWalletSyncedTo(t, w, matureTip-1)
+			check(free)
+			w.UnlockOutpoint(locked)
+			check(locked)
+			leases, err := w.ListLeasedOutputs()
+			require.NoError(t, err)
+			require.Len(t, leases, 1)
+			require.Equal(t, leased, leases[0].Outpoint)
+		})
+	}
 }

@@ -12,32 +12,58 @@ permissions:
 
 jobs:
   smoke:
-    name: OBTC wallet readiness
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keep the existing required check name on the reproducible pair.
+          - check: OBTC wallet readiness
+            node: aa01c6644c10bedf5920b1d870180e53e78de91a
+          - check: OBTC wallet readiness (obtcd master)
+            node: master
+    defaults:
+      run:
+        working-directory: obtcwallet
     steps:
       - name: Checkout wallet
         uses: actions/checkout@v6
+        with:
+          path: obtcwallet
+          persist-credentials: false
 
       - name: Checkout sibling obtcd
-        run: git clone --depth 1 https://github.com/organicbitcoin/obtcd.git ../obtcd
+        uses: actions/checkout@v6
+        with:
+          repository: organicbitcoin/obtcd
+          ref: ${{ matrix.node }}
+          path: obtcd
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.24.6"
+          go-version-file: obtcwallet/go.mod
           cache: false
 
       - name: Mainnet readiness claim check
         run: python3 scripts/check-mainnet-readiness-claims.py
 
-      - name: OBTC config tests
-        run: go test . -run 'Test.*(OBTC|Obtc|AutoRenew|Network|RPC)' -count=1
+      - name: Verify the selected node checkout
+        run: |
+          node_sha="$(git -C ../obtcd rev-parse HEAD)"
+          plan="$(scripts/release/build_release_artifacts.sh --dry-run --obtcd-src ../obtcd)"
+          echo "$plan"
+          grep -Fx "  obtcd commit: $node_sha" <<< "$plan"
 
-      - name: OBTC wallet tests
-        run: go test ./wallet -run 'Expiry|AutoRenew|Renew|Expired|ListUnspent|Spendable|OBTC' -count=1
+      # Only the external bitcoind integration fixture needs a separate node.
+      - name: Wallet module tests including chain and renewall
+        run: go test -mod=readonly ./... -count=1 -skip '^TestBitcoindEvents$'
 
-      - name: OBTC legacy RPC tests
-        run: go test ./rpc/legacyrpc -run 'OBTC|Obtc|Renew|Expiry|obtc|getexpiry|renew' -count=1
+      - name: Nested wallet library tests against the selected node
+        run: bash scripts/test-nested-modules.sh
 
-      - name: OBTC agent wallet tests
-        run: go test ./rpc/rpcserver -run 'Agent|Renew|Signer|Expiry' -count=1
+      # Some wallet fixtures exercise the default KDF under race instrumentation.
+      - name: Wallet, RPC and renewall race tests
+        run: go test -mod=readonly -race -timeout=20m -count=1 . ./wallet ./rpc/legacyrpc ./rpc/rpcserver ./cmd/renewall

@@ -176,7 +176,7 @@ type Wallet struct {
 
 	autoRenewMu             sync.Mutex
 	autoRenewCfg            AutoRenewRuntimeConfig
-	autoRenewConfigured     bool
+	autoRenewChanged        chan struct{} // Closed on reconfiguration, nil before first config.
 	autoRenewLoopRunning    bool
 	autoRenewNextAllowedRun time.Time
 }
@@ -204,7 +204,7 @@ func (w *Wallet) Start() {
 	go w.walletLocker()
 
 	w.autoRenewMu.Lock()
-	if w.autoRenewConfigured && w.autoRenewCfg.Policy.Enabled {
+	if w.autoRenewChanged != nil && w.autoRenewCfg.Policy.Enabled {
 		w.startAutoRenewLoopLocked()
 	}
 	w.autoRenewMu.Unlock()
@@ -524,8 +524,9 @@ func (w *Wallet) syncWithChain(birthdayStamp *waddrmgr.BlockStamp) error {
 			return nil
 		}
 
-		// Otherwise, we'll mark this as our new synced height.
-		err := w.Manager.SetSyncedTo(addrmgrNs, &rollbackStamp)
+		// Roll back the detached range before publishing a new sync tip.
+		// The common ancestor itself remains confirmed.
+		err := w.rollbackTransactions(txmgrNs, rollbackStamp.Height+1)
 		if err != nil {
 			return err
 		}
@@ -544,11 +545,7 @@ func (w *Wallet) syncWithChain(birthdayStamp *waddrmgr.BlockStamp) error {
 			}
 		}
 
-		// Finally, we'll roll back our transaction store to reflect the
-		// stale state. `Rollback` unconfirms transactions at and beyond
-		// the passed height, so add one to the new synced-to height to
-		// prevent unconfirming transactions in the synced-to block.
-		return w.TxStore.Rollback(txmgrNs, rollbackStamp.Height+1)
+		return w.Manager.SetSyncedTo(addrmgrNs, &rollbackStamp)
 	})
 	if err != nil {
 		return err
@@ -1708,12 +1705,13 @@ func (w *Wallet) CalculateBalance(confirms int32) (btcutil.Amount, error) {
 	return balance, err
 }
 
-// Balances records total, spendable (by policy), and immature coinbase
-// reward balance amounts.
+// Balances records total, spendable (by policy), unmined and immature
+// coinbase amounts. These categories may overlap when minconf is zero.
 type Balances struct {
 	Total          btcutil.Amount
 	Spendable      btcutil.Amount
 	ImmatureReward btcutil.Amount
+	Unconfirmed    btcutil.Amount
 }
 
 // CalculateAccountBalances sums the amounts of all unspent transaction
@@ -1750,6 +1748,9 @@ func (w *Wallet) CalculateAccountBalances(account uint32, confirms int32) (Balan
 			}
 
 			bals.Total += output.Amount
+			if output.Height == -1 {
+				bals.Unconfirmed += output.Amount
+			}
 			if IsExpiredForSpending(w.chainParams, output.Height, syncBlock.Height) {
 				continue
 			}
@@ -2211,14 +2212,18 @@ func listTransactions(tx walletdb.ReadTx, details *wtxmgr.TxDetails, addrMgr *wa
 	recvCat := RecvCategory(details, syncHeight, net).String()
 
 	send := len(details.Debits) != 0
-
-	// Fee can only be determined if every input is a debit.
-	var feeF64 float64
-	if len(details.Debits) == len(details.MsgTx.TxIn) {
-		var debitTotal btcutil.Amount
+	isREAP := IsMinedREAP(details, net)
+	allInputsOwned := len(details.Debits) == len(details.MsgTx.TxIn)
+	var debitTotal btcutil.Amount
+	if isREAP || allInputsOwned {
 		for _, deb := range details.Debits {
 			debitTotal += deb.Amount
 		}
+	}
+
+	// A REAP's debit and refunds already account for the reclaimed amount.
+	var feeF64 float64
+	if !isREAP && allInputsOwned {
 		var outputTotal btcutil.Amount
 		for _, output := range details.MsgTx.TxOut {
 			outputTotal += btcutil.Amount(output.Value)
@@ -2237,8 +2242,8 @@ outputs:
 		var spentCredit bool
 		for _, cred := range details.Credits {
 			if cred.Index == uint32(i) {
-				// Change outputs are ignored.
-				if cred.Change {
+				// A REAP refund to an internal address is still a credit.
+				if cred.Change && !isREAP {
 					continue outputs
 				}
 
@@ -2246,6 +2251,13 @@ outputs:
 				spentCredit = cred.Spent
 				break
 			}
+		}
+
+		// REAP batches can contain unrelated refunds. Only report our
+		// credits and use the final marker to identify one aggregate debit.
+		isREAPDebit := isREAP && send && i == len(details.MsgTx.TxOut)-1
+		if isREAP && !isCredit && !isREAPDebit {
+			continue
 		}
 
 		var address string
@@ -2287,8 +2299,8 @@ outputs:
 		}
 
 		// Add a received/generated/immature result if this is a credit.
-		// If the output was spent, create a second result under the
-		// send category with the inverse of the output amount.  It is
+		// For ordinary transactions, a spent credit also gets a send
+		// result with the inverse of the output amount. It is
 		// therefore possible that a single output may be included in
 		// the results set zero, one, or two times.
 		//
@@ -2296,7 +2308,11 @@ outputs:
 		// controlled by this wallet, all non-credits from transactions
 		// with debits are grouped under the send category.
 
-		if send || spentCredit {
+		if isREAPDebit {
+			result.Category = "send"
+			result.Amount = (-debitTotal).ToBTC()
+			results = append(results, result)
+		} else if !isREAP && (send || spentCredit) {
 			result.Category = "send"
 			result.Amount = -amountF64
 			result.Fee = &feeF64

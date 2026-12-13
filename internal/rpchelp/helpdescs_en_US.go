@@ -122,7 +122,7 @@ var helpDescsEnUS = map[string]string{
 
 	// GetTransactionResult help.
 	"gettransactionresult-amount":          "The total amount this transaction credits to the wallet, valued in bitcoin",
-	"gettransactionresult-fee":             "The total input value minus the total output value, or 0 if 'txid' is not a sent transaction",
+	"gettransactionresult-fee":             "The fee when known. Omitted for confirmed OBTC REAP batches because the debit and refunds already account for the deduction",
 	"gettransactionresult-confirmations":   "The number of block confirmations of the transaction",
 	"gettransactionresult-blockhash":       "The hash of the block this transaction is mined in, or the empty string if unmined",
 	"gettransactionresult-blockindex":      "Unset",
@@ -138,9 +138,9 @@ var helpDescsEnUS = map[string]string{
 	"gettransactiondetailsresult-account":           "DEPRECATED -- Unset",
 	"gettransactiondetailsresult-address":           "The address an output was paid to, or the empty string if the output is nonstandard or this detail is regarding a transaction input",
 	"gettransactiondetailsresult-category":          `The kind of detail: "send" for sent transactions, "immature" for immature coinbase outputs, "generate" for mature coinbase outputs, or "recv" for all other received outputs`,
-	"gettransactiondetailsresult-amount":            "The amount of a received output",
+	"gettransactiondetailsresult-amount":            "The amount credited or debited to this wallet. Confirmed OBTC REAP batches show one debit for wallet inputs and a credit for each wallet refund, including internal addresses",
 	"gettransactiondetailsresult-fee":               "The included fee for a sent transaction",
-	"gettransactiondetailsresult-vout":              "The transaction output index",
+	"gettransactiondetailsresult-vout":              "The output index. A confirmed OBTC REAP debit references the zero-value marker to identify the batch",
 	"gettransactiondetailsresult-involveswatchonly": "Unset",
 
 	// ImportPrivKeyCmd help.
@@ -210,8 +210,8 @@ var helpDescsEnUS = map[string]string{
 	"listtransactionsresult-account":            "DEPRECATED -- Unset",
 	"listtransactionsresult-address":            "Payment address for a transaction output",
 	"listtransactionsresult-category":           `The kind of transaction: "send" for sent transactions, "immature" for immature coinbase outputs, "generate" for mature coinbase outputs, or "recv" for all other received outputs.  Note: A single output may be included multiple times under different categories`,
-	"listtransactionsresult-amount":             "The value of the transaction output valued in bitcoin",
-	"listtransactionsresult-fee":                "The total input value minus the total output value for sent transactions",
+	"listtransactionsresult-amount":             "The signed output amount in bitcoin. A confirmed OBTC REAP batch shows one debit for wallet inputs and a credit for each wallet refund, including internal addresses",
+	"listtransactionsresult-fee":                "The fee for sent transactions when known. Omitted for confirmed OBTC REAP batches to avoid counting the deduction twice",
 	"listtransactionsresult-confirmations":      "The number of block confirmations of the transaction",
 	"listtransactionsresult-generated":          "Whether the transaction output is a coinbase output",
 	"listtransactionsresult-blockhash":          "The hash of the block this transaction is mined in, or the empty string if unmined",
@@ -220,7 +220,7 @@ var helpDescsEnUS = map[string]string{
 	"listtransactionsresult-blocktime":          "The Unix time of the block header this transaction is mined in, or 0 if unmined",
 	"listtransactionsresult-label":              "A comment for the address/transaction, if any",
 	"listtransactionsresult-txid":               "The hash of the transaction",
-	"listtransactionsresult-vout":               "The transaction output index",
+	"listtransactionsresult-vout":               "The output index. A confirmed OBTC REAP debit references the zero-value marker to identify the batch",
 	"listtransactionsresult-walletconflicts":    "Unset",
 	"listtransactionsresult-time":               "The earliest Unix time this transaction was known to exist",
 	"listtransactionsresult-timereceived":       "The earliest Unix time this transaction was known to exist",

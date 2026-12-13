@@ -1,30 +1,35 @@
-# btcwallet Documentation
+# OBTC wallet documentation
 
-This directory contains documentation for `btcwallet`, organized by audience and
-purpose.
+Start with the [OBTC handbook](https://github.com/organicbitcoin/obtcd/blob/master/docs/index.md)
+and [wallet operations and recovery](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md).
+Record the commits of both repositories when reproducing a test. Use a fresh
+wallet with local regtest or public testnet coins.
 
-## User Documentation
+## Operator references
 
-Guides and tutorials for end users and operators of `btcwallet`. This section
-covers topics such as wallet setup, usage, and recovery.
+- [Wallet RPC fields and renewal flags](../WALLET_RENEWAL_RUNBOOK.md)
+- [Scheduler defaults and safeguards](../AUTO_RENEW_SAFETY_NOTES.md)
+- [Operator risks and recovery checks](../WALLET_OPERATOR_RISK_REVIEW.md)
+- [Mainnet candidate scope](mainnet-readiness.md) and [release notes](releases/)
 
-**[Go to User Guides](./user/)**
+## Source map
 
-## Developer Documentation
+The node owns expiry enforcement, the expiry index, REAP and mining templates.
+The wallet reads network parameters from the sibling `obtcd` checkout and
+builds wallet-side projections, warnings and renewal transactions.
 
-Information for contributors and developers working on `btcwallet`, including
-contribution guidelines, code formatting rules, architecture notes, and
-implementation guides.
+| Task | Implementation |
+|---|---|
+| Resolve network parameters and effective expiry | [Policy](../wallet/expiry_policy.go) and [expiry calculation](../wallet/expiry.go) |
+| Inspect or renew a specific output | [Legacy RPC](../rpc/legacyrpc/obtc_methods.go) |
+| Inspect leases and preview, sign or submit a renewal | [Agent RPC](../rpc/rpcserver/agentwallet_server.go) and [wallet selection](../wallet/utxos.go) |
+| Filter a batch or repeat a run | [renewall CLI](../cmd/renewall/main.go) |
+| Inspect the opt-in timer, amount budget and backoff | [Scheduler](../wallet/autorenew.go) |
 
-**[Go to Developer Guides](./developer/)**
+See the [lifecycle test matrix](../WALLET_LIFECYCLE_TESTS.md) for commands
+and outstanding funded tests. The [February 2026 simnet record](phase5-validation.md)
+preserves historical RPC responses and a transaction ID. Its compatibility
+window and sample responses predate current OBTC parameters.
 
-Mainnet-candidate readiness:
-
-- **[OBTCWallet Mainnet Readiness](./mainnet-readiness.md)**
-
-## Release Notes
-
-Detailed release notes for each version of `btcwallet`, covering new features,
-bug fixes, and breaking changes.
-
-**[Go to Release Notes](./releases/)**
+[User guides](user/) and [developer guides](developer/) include inherited
+btcwallet material. Use the OBTC handbook for network-specific settings.
