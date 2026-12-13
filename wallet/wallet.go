@@ -166,9 +166,12 @@ type Wallet struct {
 	chainParams *chaincfg.Params
 	wg          sync.WaitGroup
 
-	started bool
-	quit    chan struct{}
-	quitMu  sync.Mutex
+	// lifecycleMu serializes worker launch and shutdown. Workers may
+	// still read quitChan while Start waits for the old workers to exit.
+	lifecycleMu sync.Mutex
+	started     bool
+	quit        chan struct{}
+	quitMu      sync.Mutex
 
 	// syncRetryInterval is the amount of time to wait between re-tries on
 	// errors during initial sync.
@@ -183,21 +186,18 @@ type Wallet struct {
 
 // Start starts the goroutines necessary to manage a wallet.
 func (w *Wallet) Start() {
-	w.quitMu.Lock()
-	select {
-	case <-w.quit:
-		// Restart the wallet goroutines after shutdown finishes.
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+
+	if w.ShuttingDown() {
 		w.WaitForShutdown()
+		w.quitMu.Lock()
 		w.quit = make(chan struct{})
-	default:
-		// Ignore when the wallet is still running.
-		if w.started {
-			w.quitMu.Unlock()
-			return
-		}
-		w.started = true
+		w.quitMu.Unlock()
+	} else if w.started {
+		return
 	}
-	w.quitMu.Unlock()
+	w.started = true
 
 	w.wg.Add(2)
 	go w.txCreator()
@@ -217,14 +217,11 @@ func (w *Wallet) Start() {
 // This method is unstable and will be removed when all syncing logic is moved
 // outside of the wallet package.
 func (w *Wallet) SynchronizeRPC(chainClient chain.Interface) {
-	w.quitMu.Lock()
-	select {
-	case <-w.quit:
-		w.quitMu.Unlock()
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	if w.ShuttingDown() {
 		return
-	default:
 	}
-	w.quitMu.Unlock()
 
 	// TODO: Ignoring the new client when one is already set breaks callers
 	// who are replacing the client, perhaps after a disconnect.
@@ -261,9 +258,7 @@ func (w *Wallet) SynchronizeRPC(chainClient chain.Interface) {
 // are unstable and will need to be moved when the syncing code is moved out of
 // the wallet.
 func (w *Wallet) requireChainClient() (chain.Interface, error) {
-	w.chainClientLock.Lock()
-	chainClient := w.chainClient
-	w.chainClientLock.Unlock()
+	chainClient := w.ChainClient()
 	if chainClient == nil {
 		return nil, errors.New("blockchain RPC is inactive")
 	}
@@ -292,23 +287,21 @@ func (w *Wallet) quitChan() <-chan struct{} {
 
 // Stop signals all wallet goroutines to shutdown.
 func (w *Wallet) Stop() {
-	<-w.endRecovery()
-
-	w.quitMu.Lock()
-	quit := w.quit
-	w.quitMu.Unlock()
-
-	select {
-	case <-quit:
-	default:
-		close(quit)
-		w.chainClientLock.Lock()
-		if w.chainClient != nil {
-			w.chainClient.Stop()
-			w.chainClient = nil
-		}
-		w.chainClientLock.Unlock()
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	if w.ShuttingDown() {
+		return
 	}
+
+	<-w.endRecovery()
+	w.started = false
+	close(w.quit)
+	w.chainClientLock.Lock()
+	if w.chainClient != nil {
+		w.chainClient.Stop()
+		w.chainClient = nil
+	}
+	w.chainClientLock.Unlock()
 }
 
 // ShuttingDown returns whether the wallet is currently in the process of
@@ -339,10 +332,7 @@ func (w *Wallet) SynchronizingToNetwork() bool {
 	// future, when SPV is added, a separate check will also be needed, or
 	// SPV could always be enabled if RPC was not explicitly specified when
 	// creating the wallet.
-	w.chainClientSyncMtx.Lock()
-	syncing := w.chainClient != nil
-	w.chainClientSyncMtx.Unlock()
-	return syncing
+	return w.ChainClient() != nil
 }
 
 // ChainSynced returns whether the wallet has been attached to a chain server
@@ -1368,7 +1358,11 @@ func (w *Wallet) CreateSimpleTx(coinSelectKeyScope *waddrmgr.KeyScope,
 		selectUtxos:           opts.selectUtxos,
 		allowUtxo:             opts.allowUtxo,
 	}
-	w.createTxRequests <- req
+	select {
+	case w.createTxRequests <- req:
+	case <-w.quitChan():
+		return nil, ErrWalletShuttingDown
+	}
 	resp := <-req.resp
 	return resp.tx, resp.err
 }
@@ -1422,8 +1416,8 @@ func (w *Wallet) walletLocker() {
 	var timeout <-chan time.Time
 	holdChan := make(heldUnlock)
 	quit := w.quitChan()
-out:
-	for {
+	stopping := false
+	for !stopping {
 		select {
 		case req := <-w.unlockRequests:
 			err := walletdb.View(w.db, func(tx walletdb.ReadTx) error {
@@ -1498,7 +1492,12 @@ out:
 			continue
 
 		case <-quit:
-			break out
+			// A reconnect starts a new locker without this timer. End
+			// temporary unlocks here, including local signer sessions.
+			stopping = true
+			if timeout == nil {
+				continue
+			}
 
 		case <-w.lockRequests:
 		case <-timeout:
@@ -1529,22 +1528,35 @@ out:
 // unlock.
 func (w *Wallet) Unlock(passphrase []byte, lock <-chan time.Time) error {
 	err := make(chan error, 1)
-	w.unlockRequests <- unlockRequest{
+	select {
+	case w.unlockRequests <- unlockRequest{
 		passphrase: passphrase,
 		lockAfter:  lock,
 		err:        err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
 
 // Lock locks the wallet's address manager.
 func (w *Wallet) Lock() {
-	w.lockRequests <- struct{}{}
+	select {
+	case w.lockRequests <- struct{}{}:
+	case <-w.quitChan():
+	}
 }
 
 // Locked returns whether the account manager for a wallet is locked.
 func (w *Wallet) Locked() bool {
-	return <-w.lockState
+	select {
+	case locked := <-w.lockState:
+		return locked
+	case <-w.quitChan():
+		// Treat an unavailable locker as locked for signing decisions.
+		return true
+	}
 }
 
 // holdUnlock prevents the wallet from being locked.  The heldUnlock object
@@ -1555,7 +1567,11 @@ func (w *Wallet) Locked() bool {
 // handling the locking mechanism.
 func (w *Wallet) holdUnlock() (heldUnlock, error) {
 	req := make(chan heldUnlock)
-	w.holdUnlockRequests <- req
+	select {
+	case w.holdUnlockRequests <- req:
+	case <-w.quitChan():
+		return nil, ErrWalletShuttingDown
+	}
 	hl, ok := <-req
 	if !ok {
 		// TODO(davec): This should be defined and exported from
@@ -1581,11 +1597,15 @@ func (c heldUnlock) release() {
 // before the password change.
 func (w *Wallet) ChangePrivatePassphrase(old, new []byte) error {
 	err := make(chan error, 1)
-	w.changePassphrase <- changePassphraseRequest{
+	select {
+	case w.changePassphrase <- changePassphraseRequest{
 		old:     old,
 		new:     new,
 		private: true,
 		err:     err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
@@ -1593,11 +1613,15 @@ func (w *Wallet) ChangePrivatePassphrase(old, new []byte) error {
 // ChangePublicPassphrase modifies the public passphrase of the wallet.
 func (w *Wallet) ChangePublicPassphrase(old, new []byte) error {
 	err := make(chan error, 1)
-	w.changePassphrase <- changePassphraseRequest{
+	select {
+	case w.changePassphrase <- changePassphraseRequest{
 		old:     old,
 		new:     new,
 		private: false,
 		err:     err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
@@ -1608,12 +1632,16 @@ func (w *Wallet) ChangePassphrases(publicOld, publicNew, privateOld,
 	privateNew []byte) error {
 
 	err := make(chan error, 1)
-	w.changePassphrases <- changePassphrasesRequest{
+	select {
+	case w.changePassphrases <- changePassphrasesRequest{
 		publicOld:  publicOld,
 		publicNew:  publicNew,
 		privateOld: privateOld,
 		privateNew: privateNew,
 		err:        err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
@@ -2525,9 +2553,7 @@ func (w *Wallet) GetTransactions(startBlock, endBlock *BlockIdentifier,
 
 	var start, end int32 = 0, -1
 
-	w.chainClientLock.Lock()
-	chainClient := w.chainClient
-	w.chainClientLock.Unlock()
+	chainClient := w.ChainClient()
 
 	// TODO: Fetching block heights by their hashes is inherently racy
 	// because not all block headers are saved but when they are for SPV the
