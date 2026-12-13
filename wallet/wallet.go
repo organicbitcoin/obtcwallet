@@ -524,8 +524,9 @@ func (w *Wallet) syncWithChain(birthdayStamp *waddrmgr.BlockStamp) error {
 			return nil
 		}
 
-		// Otherwise, we'll mark this as our new synced height.
-		err := w.Manager.SetSyncedTo(addrmgrNs, &rollbackStamp)
+		// Roll back the detached range before publishing a new sync tip.
+		// The common ancestor itself remains confirmed.
+		err := w.rollbackTransactions(txmgrNs, rollbackStamp.Height+1)
 		if err != nil {
 			return err
 		}
@@ -544,11 +545,7 @@ func (w *Wallet) syncWithChain(birthdayStamp *waddrmgr.BlockStamp) error {
 			}
 		}
 
-		// Finally, we'll roll back our transaction store to reflect the
-		// stale state. `Rollback` unconfirms transactions at and beyond
-		// the passed height, so add one to the new synced-to height to
-		// prevent unconfirming transactions in the synced-to block.
-		return w.TxStore.Rollback(txmgrNs, rollbackStamp.Height+1)
+		return w.Manager.SetSyncedTo(addrmgrNs, &rollbackStamp)
 	})
 	if err != nil {
 		return err
