@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -243,6 +244,14 @@ func (s *agentWalletServer) GetExpiryRisk(_ context.Context,
 	}
 
 	tipHeight := s.wallet.SyncedTo().Height
+	// A monitoring query should still show locked and immature credits.
+	// In renewal mode they must not displace eligible inputs at the limit.
+	if req.RenewalFilter != nil {
+		outputs = slices.DeleteFunc(outputs, func(out *wallet.TransactionOutput) bool {
+			return s.wallet.IsImmatureCoinbase(out, tipHeight) ||
+				s.wallet.LockedOutpoint(out.OutPoint)
+		})
+	}
 	items, err := expiryRiskQuery(
 		outputs, tipHeight, effectivePolicy, beforeHeight, req.RenewalFilter,
 	)
@@ -1622,9 +1631,17 @@ func (s *agentWalletServer) lookupSelectedOutputs(account uint32, minConfs int32
 	case err != nil:
 		return nil, translateError(err)
 	}
+	if includeExpired {
+		return outputs, nil
+	}
+	tipHeight := s.wallet.SyncedTo().Height
 	for _, output := range outputs {
-		if !includeExpired && s.wallet.LockedOutpoint(output.OutPoint) {
+		if s.wallet.LockedOutpoint(output.OutPoint) {
 			return nil, status.Errorf(codes.Aborted, "outpoint %s is locked", output.OutPoint)
+		}
+		if s.wallet.IsImmatureCoinbase(output, tipHeight) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"coinbase output %s is immature", output.OutPoint)
 		}
 	}
 	return outputs, nil
