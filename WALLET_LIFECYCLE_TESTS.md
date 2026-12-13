@@ -54,7 +54,16 @@ Broader validation:
 ```bash
 go test ./wallet ./rpc/legacyrpc ./rpc/rpcserver ./cmd/renewall -count=1
 go test ./... -count=1
+bash scripts/test-nested-modules.sh
 ```
+
+The root command stops at module boundaries. The [library test script](scripts/test-nested-modules.sh)
+creates a temporary Go workspace for the local wallet, sibling `../obtcd`,
+`wallet/txauthor`, `wallet/txrules`, `wallet/txsizes`, `walletdb` and `wtxmgr`.
+This lets the signing tests use OBTC txscript and the transaction manager
+use the local wallet build package. The script removes the workspace on exit.
+CI runs it with both the pinned node and the current node default branch.
+Release builds keep their original dependency graph.
 
 ## Failure-Path Coverage (#17)
 
