@@ -2212,14 +2212,18 @@ func listTransactions(tx walletdb.ReadTx, details *wtxmgr.TxDetails, addrMgr *wa
 	recvCat := RecvCategory(details, syncHeight, net).String()
 
 	send := len(details.Debits) != 0
-
-	// Fee can only be determined if every input is a debit.
-	var feeF64 float64
-	if len(details.Debits) == len(details.MsgTx.TxIn) {
-		var debitTotal btcutil.Amount
+	isREAP := IsMinedREAP(details, net)
+	allInputsOwned := len(details.Debits) == len(details.MsgTx.TxIn)
+	var debitTotal btcutil.Amount
+	if isREAP || allInputsOwned {
 		for _, deb := range details.Debits {
 			debitTotal += deb.Amount
 		}
+	}
+
+	// A REAP's debit and refunds already account for the reclaimed amount.
+	var feeF64 float64
+	if !isREAP && allInputsOwned {
 		var outputTotal btcutil.Amount
 		for _, output := range details.MsgTx.TxOut {
 			outputTotal += btcutil.Amount(output.Value)
@@ -2238,8 +2242,8 @@ outputs:
 		var spentCredit bool
 		for _, cred := range details.Credits {
 			if cred.Index == uint32(i) {
-				// Change outputs are ignored.
-				if cred.Change {
+				// A REAP refund to an internal address is still a credit.
+				if cred.Change && !isREAP {
 					continue outputs
 				}
 
@@ -2247,6 +2251,13 @@ outputs:
 				spentCredit = cred.Spent
 				break
 			}
+		}
+
+		// REAP batches can contain unrelated refunds. Only report our
+		// credits and use the final marker to identify one aggregate debit.
+		isREAPDebit := isREAP && send && i == len(details.MsgTx.TxOut)-1
+		if isREAP && !isCredit && !isREAPDebit {
+			continue
 		}
 
 		var address string
@@ -2288,8 +2299,8 @@ outputs:
 		}
 
 		// Add a received/generated/immature result if this is a credit.
-		// If the output was spent, create a second result under the
-		// send category with the inverse of the output amount.  It is
+		// For ordinary transactions, a spent credit also gets a send
+		// result with the inverse of the output amount. It is
 		// therefore possible that a single output may be included in
 		// the results set zero, one, or two times.
 		//
@@ -2297,7 +2308,11 @@ outputs:
 		// controlled by this wallet, all non-credits from transactions
 		// with debits are grouped under the send category.
 
-		if send || spentCredit {
+		if isREAPDebit {
+			result.Category = "send"
+			result.Amount = (-debitTotal).ToBTC()
+			results = append(results, result)
+		} else if !isREAP && (send || spentCredit) {
 			result.Category = "send"
 			result.Amount = -amountF64
 			result.Fee = &feeF64

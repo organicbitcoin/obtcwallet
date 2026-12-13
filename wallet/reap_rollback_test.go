@@ -103,6 +103,12 @@ func TestWalletREAPRollback(t *testing.T) {
 			tip := makeTestBlockMeta(height)
 			setWalletSyncedTo(t, w, height)
 			recordRollbackTx(t, w, reclaim, tip)
+			hash := reclaim.TxHash()
+			details, err := UnstableAPI(w).TxDetails(&hash)
+			require.NoError(t, err)
+			require.True(t, IsMinedREAP(details, net))
+			details.Block.Height = -1
+			require.False(t, IsMinedREAP(details, net))
 			bal, err := w.CalculateBalance(1)
 			require.NoError(t, err)
 			require.EqualValues(t, test.refund, bal)
@@ -173,6 +179,8 @@ func TestWalletRollbackPreservesOrdinaryTransactions(t *testing.T) {
 			case "wrong digest":
 				msg.TxIn[0].PreviousOutPoint.Index++
 			}
+			details := &wtxmgr.TxDetails{TxRecord: wtxmgr.TxRecord{MsgTx: *msg}, Block: *tip}
+			require.False(t, IsMinedREAP(details, test.net))
 			recordRollbackTx(t, w, msg, tip)
 			disconnectWalletTip(t, w, tip)
 			require.NoError(t, walletdb.View(w.db, func(tx walletdb.ReadTx) error {

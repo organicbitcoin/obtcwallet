@@ -62,6 +62,19 @@ func (w *Wallet) rollbackTransactions(ns walletdb.ReadWriteBucket, height int32)
 	return nil
 }
 
+// IsMinedREAP reports whether a wallet record matches a confirmed REAP
+// in the active OBTC height range. It is not a consensus validation check.
+func IsMinedREAP(details *wtxmgr.TxDetails, net *chaincfg.Params) bool {
+	if net == nil || details == nil || details.Block.Height < 0 ||
+		details.MsgTx.Version != reap.REAPTxVersion {
+
+		return false
+	}
+	params := chaincfg.GetExpiryParams(net)
+	return params != nil && details.Block.Height >= params.EnableAtHeight &&
+		matchesMinedREAP(&details.MsgTx, details.Block.Height)
+}
+
 // matchesMinedREAP is for confirmed transactions from active OBTC blocks.
 // Bind the node's marker classifier to the recorded height and exact inputs.
 func matchesMinedREAP(tx *wire.MsgTx, height int32) bool {

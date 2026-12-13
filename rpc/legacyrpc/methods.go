@@ -856,9 +856,10 @@ func getTransaction(icmd interface{}, w *wallet.Wallet) (interface{}, error) {
 		ret.Confirmations = int64(confirms(details.Block.Height, syncBlock.Height))
 	}
 
+	isREAP := wallet.IsMinedREAP(details, w.ChainParams())
 	var (
 		debitTotal  btcutil.Amount
-		creditTotal btcutil.Amount // Excludes change
+		creditTotal btcutil.Amount
 		fee         btcutil.Amount
 		feeF64      float64
 	)
@@ -866,12 +867,12 @@ func getTransaction(icmd interface{}, w *wallet.Wallet) (interface{}, error) {
 		debitTotal += deb.Amount
 	}
 	for _, cred := range details.Credits {
-		if !cred.Change {
+		if isREAP || !cred.Change {
 			creditTotal += cred.Amount
 		}
 	}
-	// Fee can only be determined if every input is a debit.
-	if len(details.Debits) == len(details.MsgTx.TxIn) {
+	// The REAP deduction is already reflected in the debit and refunds.
+	if !isREAP && len(details.Debits) == len(details.MsgTx.TxIn) {
 		var outputTotal btcutil.Amount
 		for _, output := range details.MsgTx.TxOut {
 			outputTotal += btcutil.Amount(output.Value)
@@ -903,13 +904,18 @@ func getTransaction(icmd interface{}, w *wallet.Wallet) (interface{}, error) {
 			Amount:   (-debitTotal).ToBTC(), // negative since it is a send
 			Fee:      &feeF64,
 		}
+		if isREAP {
+			// Reference the same marker as listtransactions for the debit.
+			ret.Details[0].Vout = uint32(len(details.MsgTx.TxOut) - 1)
+			ret.Details[0].Fee = nil
+		}
 		ret.Fee = feeF64
 	}
 
 	credCat := wallet.RecvCategory(details, syncBlock.Height, w.ChainParams()).String()
 	for _, cred := range details.Credits {
-		// Change is ignored.
-		if cred.Change {
+		// Refunds are credits even when sent to an internal address.
+		if cred.Change && !isREAP {
 			continue
 		}
 
