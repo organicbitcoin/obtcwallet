@@ -111,3 +111,83 @@ func TestReservedRenewalLookup(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, leases)
 }
+
+func TestAgentRenewalEligibilityBeforeLimit(t *testing.T) {
+	ctx := context.Background()
+	const tip = int32(198)
+	w := testAgentWallet(t, &chaincfg.ObtcRegTestParams, tip)
+	setAgentWalletSyncedTo(t, w, tip)
+	addr, err := w.CurrentAddress(0, waddrmgr.KeyScopeBIP0084)
+	require.NoError(t, err)
+	script, err := txscript.PayToAddrScript(addr)
+	require.NoError(t, err)
+	add := func(height int32, inputIndex uint32) wire.OutPoint {
+		t.Helper()
+		tx := &wire.MsgTx{
+			TxIn:  []*wire.TxIn{{PreviousOutPoint: wire.OutPoint{Index: inputIndex}}},
+			TxOut: []*wire.TxOut{wire.NewTxOut(100_000, script)},
+		}
+		addAgentWalletUtxo(t, w, tx, height)
+		return wire.OutPoint{Hash: tx.TxHash()}
+	}
+	locked := add(99, 1)
+	reward := add(100, wire.MaxPrevOutIndex) // 99 confirmations
+	free := add(101, 2)
+	w.LockOutpoint(locked)
+	s := &agentWalletServer{
+		wallet:               w,
+		persistence:          newAgentWalletPersistentStore(w.Database()),
+		signerBackend:        newLocalAgentSignerBackend(w),
+		expiryPolicyProvider: compatibilityExpiryPolicyProvider{},
+	}
+
+	// Ordinary risk queries are useful for monitoring every credit.
+	all, err := s.GetExpiryRisk(ctx, &pb.GetExpiryRiskRequest{})
+	require.NoError(t, err)
+	require.Len(t, all.Items, 3)
+	query := &pb.GetExpiryRiskRequest{
+		Limit:         1,
+		RenewalFilter: &pb.RenewalFilter{UseWindow: true, WindowStart: 144},
+	}
+	page, err := s.GetExpiryRisk(ctx, query)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, free.String(), page.Items[0].Outpoint)
+	require.False(t, page.Truncated)
+	require.True(t, w.LockedOutpoint(locked))
+
+	selection := []string{reward.String()}
+	preview := &pb.PreviewRenewalRequest{
+		Outpoints: selection, TargetAmountSat: 50_000,
+		TargetAddress: addr.EncodeAddress(), DryRun: true,
+	}
+	_, err = s.PreviewRenewal(ctx, preview)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	_, err = s.ReserveUtxos(ctx, &pb.ReserveUtxosRequest{Outpoints: selection})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+
+	setAgentWalletSyncedTo(t, w, tip+1)
+	page, err = s.GetExpiryRisk(ctx, query)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, reward.String(), page.Items[0].Outpoint)
+	require.True(t, page.Truncated)
+	reservation, err := s.ReserveUtxos(ctx, &pb.ReserveUtxosRequest{Outpoints: selection})
+	require.NoError(t, err)
+	preview.ReservationId = reservation.ReservationId
+	draft, err := s.PreviewRenewal(ctx, preview)
+	require.NoError(t, err)
+
+	// A live reservation cannot bypass a maturity loss after a reorg.
+	// Both signing and publishing go through this lookup.
+	setAgentWalletSyncedTo(t, w, tip)
+	_, _, _, _, err = s.selectedOutputsForOperation(draft.Operation)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	leases, err := w.ListLeasedOutputs()
+	require.NoError(t, err)
+	require.Len(t, leases, 1)
+	require.Equal(t, reward, leases[0].Outpoint)
+	setAgentWalletSyncedTo(t, w, tip+1)
+	_, _, _, _, err = s.selectedOutputsForOperation(draft.Operation)
+	require.NoError(t, err)
+}
