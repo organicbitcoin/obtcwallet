@@ -61,6 +61,9 @@ jobs:
       - name: Wallet module tests including chain and renewall
         run: go test -mod=readonly ./... -count=1 -skip '^TestBitcoindEvents$'
 
+      - name: Nested wallet library tests against the selected node
+        run: bash scripts/test-nested-modules.sh
+
       # Some wallet fixtures exercise the default KDF under race instrumentation.
       - name: Wallet, RPC and renewall race tests
         run: go test -mod=readonly -race -timeout=20m -count=1 . ./wallet ./rpc/legacyrpc ./rpc/rpcserver ./cmd/renewall
