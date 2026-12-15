@@ -285,7 +285,11 @@ func (w *Wallet) FetchOutpointInfo(prevOut *wire.OutPoint) (*wire.MsgTx,
 	pkScript := txDetail.TxRecord.MsgTx.TxOut[prevOut.Index].PkScript
 
 	// Determine the number of confirmations the output currently has.
-	_, currentHeight, err := w.chainClient.GetBestBlock()
+	client, err := w.requireChainClient()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	_, currentHeight, err := client.GetBestBlock()
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("unable to retrieve current "+
 			"height: %w", err)
