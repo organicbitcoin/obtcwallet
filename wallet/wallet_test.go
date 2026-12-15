@@ -313,6 +313,51 @@ func TestGetTransaction(t *testing.T) {
 	}
 }
 
+func TestRecentTransactions(t *testing.T) {
+	t.Parallel()
+	w, cleanup := testWallet(t)
+	defer cleanup()
+
+	var hashes []chainhash.Hash
+	err := walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
+		ns := tx.ReadWriteBucket(wtxmgrNamespaceKey)
+		for i, height := range []int32{1, 2, 2, 3, -1, -1} {
+			msg := TstTx.MsgTx().Copy()
+			msg.TxIn[0].PreviousOutPoint.Index = uint32(i)
+			record, err := wtxmgr.NewTxRecordFromMsgTx(
+				msg, time.Unix(int64(100+i), 0),
+			)
+			if err != nil {
+				return err
+			}
+			hashes = append(hashes, record.Hash)
+			var block *wtxmgr.BlockMeta
+			if height > 0 {
+				block = &wtxmgr.BlockMeta{}
+				block.Height = height
+				block.Hash[0] = byte(height)
+				block.Time = time.Unix(int64(height), 0)
+			}
+			if err := w.TxStore.InsertTx(ns, record, block); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	for _, limit := range []int{0, 1, 4, 6, 12} {
+		rows, err := w.RecentTransactions(limit)
+		require.NoError(t, err)
+		require.Len(t, rows, min(limit, len(hashes)))
+		for i, row := range rows {
+			expected, err := w.GetTransaction(hashes[len(hashes)-1-i])
+			require.NoError(t, err)
+			require.Equal(t, *expected, row)
+		}
+	}
+}
+
 // TestGetTransactionConfirmations tests that GetTransaction correctly
 // calculates confirmations for both confirmed and unconfirmed transactions.
 // This is a regression test for a bug where confirmations were set to the
@@ -537,6 +582,42 @@ func TestDuplicateAddressDerivation(t *testing.T) {
 
 		require.NoError(t, eg.Wait())
 	}
+}
+
+func TestOfflineReceiveAddress(t *testing.T) {
+	t.Parallel()
+	w, cleanup := testWallet(t)
+	defer cleanup()
+	scope := waddrmgr.KeyScopeBIP0084
+
+	// With the mock backend attached, deriving without notification
+	// would create a gap in its watch set.
+	_, err := w.OfflineReceiveAddress(0, scope, true)
+	require.Error(t, err)
+	w.Stop()
+	w.WaitForShutdown()
+	_, err = w.OfflineReceiveAddress(0, scope, false)
+	require.ErrorIs(t, err, ErrWalletShuttingDown)
+
+	w.Start()
+	defer func() {
+		w.Stop()
+		w.WaitForShutdown()
+	}()
+	require.True(t, w.Locked())
+	_, err = w.NewAddress(0, scope)
+	require.Error(t, err)
+	_, err = w.CurrentAddress(0, scope)
+	require.Error(t, err)
+	first, err := w.OfflineReceiveAddress(0, scope, false)
+	require.NoError(t, err)
+	same, err := w.OfflineReceiveAddress(0, scope, false)
+	require.NoError(t, err)
+	require.Equal(t, first, same)
+	next, err := w.OfflineReceiveAddress(0, scope, true)
+	require.NoError(t, err)
+	require.NotEqual(t, first, next)
+	require.True(t, w.Locked())
 }
 
 func TestEndRecovery(t *testing.T) {
