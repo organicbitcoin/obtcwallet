@@ -1817,11 +1817,33 @@ func (w *Wallet) CurrentAddress(account uint32, scope waddrmgr.KeyScope) (btcuti
 		return nil, err
 	}
 
-	scope = w.keyScopeForChain(scope)
-	manager, err := w.Manager.FetchScopedKeyManager(scope)
-	if err != nil {
-		return nil, err
+	return w.receiveAddress(account, scope, chainClient, false)
+}
+
+// OfflineReceiveAddress obtains a receiving address before a backend has
+// been attached. The next synchronization includes it in the watch set.
+// With fresh set, allocate a new address even if the last one is unused.
+// Connected callers must use CurrentAddress or NewAddress to notify the node.
+func (w *Wallet) OfflineReceiveAddress(account uint32, scope waddrmgr.KeyScope,
+	fresh bool) (btcutil.Address, error) {
+
+	// Serialize with SynchronizeRPC so the initial rescan cannot miss a
+	// newly reserved address.
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	if w.ShuttingDown() {
+		return nil, ErrWalletShuttingDown
 	}
+	if w.ChainClient() != nil {
+		return nil, errors.New("wallet already has a chain backend")
+	}
+	return w.receiveAddress(account, scope, nil, fresh)
+}
+
+func (w *Wallet) receiveAddress(account uint32, scope waddrmgr.KeyScope,
+	chainClient chain.Interface, fresh bool) (btcutil.Address, error) {
+
+	scope = w.keyScopeForChain(scope)
 
 	// The address manager uses OnCommit on the walletdb tx to update the
 	// in-memory state of the account state. But because the commit happens
@@ -1836,42 +1858,40 @@ func (w *Wallet) CurrentAddress(account uint32, scope waddrmgr.KeyScope) (btcuti
 		addr  btcutil.Address
 		props *waddrmgr.AccountProperties
 	)
-	err = walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
+	err := walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
 		addrmgrNs := tx.ReadWriteBucket(waddrmgrNamespaceKey)
-		maddr, err := manager.LastExternalAddress(addrmgrNs, account)
-		if err != nil {
-			// If no address exists yet, create the first external
-			// address.
-			if waddrmgr.IsError(err, waddrmgr.ErrAddressNotFound) {
-				addr, props, err = w.newAddress(
-					addrmgrNs, account, scope,
-				)
+		if !fresh {
+			manager, err := w.Manager.FetchScopedKeyManager(scope)
+			if err != nil {
+				return err
 			}
-			return err
+			last, err := manager.LastExternalAddress(addrmgrNs, account)
+			switch {
+			case waddrmgr.IsError(err, waddrmgr.ErrAddressNotFound):
+				// Derive the first external address below.
+			case err != nil:
+				return err
+			case !last.Used(addrmgrNs):
+				addr = last.Address()
+				return nil
+			}
 		}
 
-		// Get next chained address if the last one has already been
-		// used.
-		if maddr.Used(addrmgrNs) {
-			addr, props, err = w.newAddress(
-				addrmgrNs, account, scope,
-			)
-			return err
-		}
-
-		addr = maddr.Address()
-		return nil
+		var err error
+		addr, props, err = w.newAddress(addrmgrNs, account, scope)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// If the props have been initially, then we had to create a new address
-	// to satisfy the query. Notify the rpc server about the new address.
+	// If we created an address, notify the backend and local subscribers.
 	if props != nil {
-		err = chainClient.NotifyReceived([]btcutil.Address{addr})
-		if err != nil {
-			return nil, err
+		if chainClient != nil {
+			err = chainClient.NotifyReceived([]btcutil.Address{addr})
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		w.NtfnServer.notifyAccountProperties(props)
@@ -2698,34 +2718,68 @@ func (w *Wallet) GetTransaction(txHash chainhash.Hash) (*GetTransactionResult,
 			return fmt.Errorf("%w: txid %v", ErrNoTx, txHash)
 		}
 
-		res = GetTransactionResult{
-			Summary:       makeTxSummary(dbtx, w, txDetail),
-			BlockHash:     nil,
-			Height:        -1,
-			Confirmations: 0,
-			Timestamp:     0,
-		}
-
-		// If it is a confirmed transaction we set the corresponding
-		// block height, timestamp, hash, and confirmations.
-		if txDetail.Block.Height != -1 {
-			res.Height = txDetail.Block.Height
-			res.Timestamp = txDetail.Block.Time.Unix()
-			res.BlockHash = &txDetail.Block.Hash
-
-			bestBlock := w.SyncedTo()
-			blockHeight := txDetail.Block.Height
-			res.Confirmations = calcConf(
-				blockHeight, bestBlock.Height,
-			)
-		}
-
+		res = w.transactionResult(dbtx, txDetail, w.SyncedTo().Height)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &res, nil
+}
+
+func (w *Wallet) transactionResult(dbtx walletdb.ReadTx, detail *wtxmgr.TxDetails,
+	tip int32) GetTransactionResult {
+
+	res := GetTransactionResult{
+		Summary: makeTxSummary(dbtx, w, detail),
+		Height:  detail.Block.Height,
+	}
+	if res.Height != -1 {
+		res.Timestamp = detail.Block.Time.Unix()
+		res.BlockHash = &detail.Block.Hash
+		res.Confirmations = calcConf(res.Height, tip)
+	}
+	return res
+}
+
+// RecentTransactions returns up to limit transaction summaries. Unmined
+// transactions come first, newest receipt first, followed by mined transactions
+// in reverse block order. The query stops once the requested page is full.
+func (w *Wallet) RecentTransactions(limit int) ([]GetTransactionResult, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	var results []GetTransactionResult
+	err := walletdb.View(w.db, func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(wtxmgrNamespaceKey)
+		tip := w.SyncedTo().Height
+		visit := func(rows []wtxmgr.TxDetails) (bool, error) {
+			if rows[0].Block.Height == -1 {
+				// The store supplies unmined rows in hash order. Keep
+				// that deterministic tie break for equal timestamps.
+				sort.SliceStable(rows, func(i, j int) bool {
+					return rows[i].Received.Before(rows[j].Received)
+				})
+			}
+			for i := len(rows) - 1; i >= 0; i-- {
+				// The store reuses rows across blocks. Summaries retain
+				// pointers into the transaction record.
+				detail := rows[i]
+				result := w.transactionResult(tx, &detail, tip)
+				results = append(results, result)
+				if len(results) == limit {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		return w.TxStore.RangeTransactions(ns, -1, 0, visit)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 // AccountResult is a single account result for the AccountsResult type.
@@ -3342,40 +3396,8 @@ func (w *Wallet) NewAddress(account uint32,
 	if err != nil {
 		return nil, err
 	}
-	scope = w.keyScopeForChain(scope)
 
-	// The address manager uses OnCommit on the walletdb tx to update the
-	// in-memory state of the account state. But because the commit happens
-	// _after_ the account manager internal lock has been released, there
-	// is a chance for the address index to be accessed concurrently, even
-	// though the closure in OnCommit re-acquires the lock. To avoid this
-	// issue, we surround the whole address creation process with a lock.
-	w.newAddrMtx.Lock()
-	defer w.newAddrMtx.Unlock()
-
-	var (
-		addr  btcutil.Address
-		props *waddrmgr.AccountProperties
-	)
-	err = walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
-		addrmgrNs := tx.ReadWriteBucket(waddrmgrNamespaceKey)
-		var err error
-		addr, props, err = w.newAddress(addrmgrNs, account, scope)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// Notify the rpc server about the newly created address.
-	err = chainClient.NotifyReceived([]btcutil.Address{addr})
-	if err != nil {
-		return nil, err
-	}
-
-	w.NtfnServer.notifyAccountProperties(props)
-
-	return addr, nil
+	return w.receiveAddress(account, scope, chainClient, true)
 }
 
 func (w *Wallet) newAddress(addrmgrNs walletdb.ReadWriteBucket, account uint32,

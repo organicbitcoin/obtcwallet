@@ -50,6 +50,8 @@ Current milestone:
   - `renewall --dry-run`
 - Local signer path for controlled renewal workflows.
 - Local wallet UI:
+  - [OBTC Wallet for macOS](docs/macos-wallet.md) bundles a native SwiftUI
+    app, a private wallet helper and an OBTC node for testnet and local regtest.
   - `walletapp` for balance, receive, send, expiry inspection, and manual
     renewal through the existing legacy wallet RPC.
 
@@ -101,6 +103,24 @@ OBTC operation.
   <https://github.com/organicbitcoin/obtcd>
 
 ## Build
+
+### macOS desktop preview
+
+On macOS 14 or newer with Swift 6, Go and a compatible sibling `../obtcd`
+checkout, run these commands from the wallet repository.
+
+```bash
+scripts/build-macos-wallet.sh --node-ref origin/master --test
+open "dist/OBTC Wallet.app"
+```
+
+Choose **体验本地钱包** (Try a local wallet) for a disposable local chain with
+test coins. Use **English** to switch languages. Saved testnet wallets start
+offline. The app keeps its data separate from CLI wallets. See the
+[desktop guide](docs/macos-wallet.md) for seed recovery limits, network
+settings and build options. Never enter a mainnet seed.
+
+### Command-line tools
 
 ```bash
 git clone https://github.com/organicbitcoin/obtcwallet.git

@@ -7,6 +7,7 @@ wallet with local regtest or public testnet coins.
 
 ## Operator references
 
+- [Native macOS wallet, local demo and testnet recovery](macos-wallet.md)
 - [Wallet RPC fields and renewal flags](../WALLET_RENEWAL_RUNBOOK.md)
 - [Scheduler defaults and safeguards](../AUTO_RENEW_SAFETY_NOTES.md)
 - [Operator risks and recovery checks](../WALLET_OPERATOR_RISK_REVIEW.md)
@@ -20,6 +21,7 @@ builds wallet-side projections, warnings and renewal transactions.
 
 | Task | Implementation |
 |---|---|
+| Run the macOS wallet | [SwiftUI app](../desktop/macos/) and [wallet helper](../cmd/walletdesktop/) |
 | Resolve network parameters and effective expiry | [Policy](../wallet/expiry_policy.go) and [expiry calculation](../wallet/expiry.go) |
 | Inspect or renew a specific output | [Legacy RPC](../rpc/legacyrpc/obtc_methods.go) |
 | Inspect leases and preview, sign or submit a renewal | [Agent RPC](../rpc/rpcserver/agentwallet_server.go) and [wallet selection](../wallet/utxos.go) |
