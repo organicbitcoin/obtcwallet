@@ -2,6 +2,11 @@
 
 Checked: 2026-07-02
 
+> Historical MC1 record. See [project status](https://www.organicbitcoin.org/mainnet-candidate.html)
+> for current scope. [Wallet issue #5](https://github.com/organicbitcoin/obtcwallet/issues/5)
+> closed with local signing in scope, remote signing excluded and publish-only
+> signing deferred. The checklist below describes the review at the time.
+
 This file records the wallet-side checks that matter before treating
 `obtcwallet` as ready for the MC1 source-only external technical review release.
 It does not approve real-fund or production wallet use.
