@@ -1,9 +1,11 @@
 # Contributing to OBTCWallet
 
-Start with the project-wide
-[OBTC contributor guide](https://github.com/organicbitcoin/obtcd/blob/master/CONTRIBUTING.md).
-Documentation fixes, tests, reproducible testnet reports, and focused wallet
-improvements are welcome.
+For a node, DNS or sponsorship offer, use
+[Get involved](https://www.organicbitcoin.org/get-involved.html).
+No coding is required.
+
+For a reproducible report or an existing proposal, start with the
+[project guidelines](https://github.com/organicbitcoin/obtcd/blob/master/CONTRIBUTING.md).
 
 Follow the [wallet build steps](README.md#build) with a sibling
 `../obtcd` checkout. Run commands below in `obtcwallet`.

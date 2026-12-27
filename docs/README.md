@@ -1,5 +1,7 @@
 # OBTC wallet documentation
 
+[**What is OBTC?**](https://www.organicbitcoin.org/) · [Project status](https://www.organicbitcoin.org/mainnet-candidate.html) · [**Get involved**](https://www.organicbitcoin.org/get-involved.html)
+
 Start with the [OBTC handbook](https://github.com/organicbitcoin/obtcd/blob/master/docs/index.md)
 and [wallet operations and recovery](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md).
 Record the commits of both repositories when reproducing a test. Use a fresh
@@ -11,7 +13,7 @@ wallet with local regtest or public testnet coins.
 - [Wallet RPC fields and renewal flags](../WALLET_RENEWAL_RUNBOOK.md)
 - [Scheduler defaults and safeguards](../AUTO_RENEW_SAFETY_NOTES.md)
 - [Operator risks and recovery checks](../WALLET_OPERATOR_RISK_REVIEW.md)
-- [Mainnet candidate scope](mainnet-readiness.md) and [release notes](releases/)
+- [Historical MC1 scope](mainnet-readiness.md) and [release notes](releases/)
 
 ## Source map
 

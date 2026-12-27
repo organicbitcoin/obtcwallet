@@ -10,8 +10,8 @@ assignees: ''
 
 Do not continue with a public report if this issue contains exploit details,
 seed phrases, private keys, passphrases, RPC credentials, wallet backups,
-private endpoints, or unredacted sensitive logs. Use private vulnerability
-reporting instead.
+private endpoints, or unredacted sensitive logs. Follow the
+[wallet security policy](https://github.com/organicbitcoin/obtcwallet/blob/master/SECURITY.md).
 
 ## Summary
 

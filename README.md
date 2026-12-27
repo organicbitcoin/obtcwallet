@@ -1,10 +1,12 @@
 # OBTCWallet
 
-[OBTC handbook](https://github.com/organicbitcoin/obtcd/blob/master/docs/index.md) · [Wallet operations](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md) · [Wallet reference](docs/README.md)
+[**What is OBTC?**](https://www.organicbitcoin.org/) · [Project status](https://www.organicbitcoin.org/mainnet-candidate.html) · [**Get involved**](https://www.organicbitcoin.org/get-involved.html)
 
-OBTC is a Bitcoin-derived lifecycle-money experiment. This repository contains
-the wallet path for OBTC expiry inspection, renewal workflows, and testnet
-engineering previews.
+OBTCWallet is the experimental wallet for Organic Bitcoin. Use it to
+inspect expiry dates, renew test outputs or preview a batch renewal.
+Use disposable test keys only. Never import a Bitcoin wallet.
+
+[Wallet guide](docs/README.md) · [Shared node and wallet handbook](https://github.com/organicbitcoin/obtcd/blob/master/docs/index.md) · [Report a sensitive issue](SECURITY.md)
 
 This project is a fork of `btcwallet`. The current binary name and Go module
 path still inherit that upstream shape, so examples use `btcwallet` and
@@ -12,22 +14,20 @@ path still inherit that upstream shape, so examples use `btcwallet` and
 
 ## Status
 
-This repository is prerelease research software open for technical review. It
-is meant for developers and reviewers who want to reproduce the current OBTC
-wallet flow from source. It is not a production wallet release, and no public
-mainnet launch date is announced.
+The wallet is under technical review. No public mainnet launch date has
+been announced. Record the node and wallet commits together when
+reproducing a result. The [version guide](https://www.organicbitcoin.org/versions.html)
+distinguishes current source from earlier reviews.
 
-Current public release:
+### Historical references
 
-- [obtcwallet-testnet-v0.1.0](https://github.com/organicbitcoin/obtcwallet/releases/tag/obtcwallet-testnet-v0.1.0)
-
-Historical MC1 gate-cleanup baseline:
-
-- `ea0070517641fa9f0ba5731b903aae1c57f24d5a`
-
-Historical milestone, now closed:
-
-- [mainnet-candidate-2026-07](https://github.com/organicbitcoin/obtcwallet/milestone/1)
+- [Testnet preview v0.1.0](https://github.com/organicbitcoin/obtcwallet/releases/tag/obtcwallet-testnet-v0.1.0)
+  is a source-only prerelease.
+- The [closed July 2026 milestone](https://github.com/organicbitcoin/obtcwallet/milestone/1)
+  records the first mainnet candidate review (MC1). Its wallet baseline
+  was `ea0070517641fa9f0ba5731b903aae1c57f24d5a`.
+- For the original pairing, see the
+  [MC1 release notes](https://github.com/organicbitcoin/obtcd/blob/master/MAINNET_CANDIDATE_RELEASE_NOTES.md).
 
 ## What is included
 
@@ -82,14 +82,13 @@ OBTC operation.
 ## Known limits
 
 - This is not production financial infrastructure.
-- Mainnet-candidate readiness is tracked in
-  [`docs/mainnet-readiness.md`](docs/mainnet-readiness.md).
-- Non-dry-run renewal requires a synced and funded OBTC testnet wallet and
-  remains a follow-up validation item until public txids are recorded.
+- The [MC1 evidence summary](docs/mainnet-readiness.md) distinguishes
+  manual and batch testnet renewal from unattended scheduling.
 - `renewall` does not support the `publish_only` signer backend yet.
 - Remote signer code exists, but it is outside the v0.1 release scope.
 - Auto-renew is opt-in via `--autorenew`, disabled by default, and not
-  recommended as an MC1 operator path. Funded scheduler validation is deferred.
+  recommended as an MC1 operator path. See the separate
+  [funded scheduler check](https://github.com/organicbitcoin/obtcwallet/issues/4).
 - Funded-wallet failure-mode guidance is recorded in
   [`WALLET_OPERATOR_RISK_REVIEW.md`](WALLET_OPERATOR_RISK_REVIEW.md).
 - The repository still inherits upstream `btcwallet` package names, paths, and
@@ -141,9 +140,9 @@ go build -o ./walletapp ./cmd/walletapp
 Check that the printed module directory is the intended node checkout.
 These commands build the binaries without starting either program.
 
-MC1 is source-only, so no project-built wallet archive or project `SHA256SUMS`
-is distributed for this release scope. To produce a local checksumed artifact
-directory for a later operator drill:
+The MC1 review covered source only. The project distributed no wallet
+archive or `SHA256SUMS` for that review. The following command builds
+local artifacts and checksums for an operator drill.
 
 ```bash
 scripts/release/build_release_artifacts.sh --version technical-review-dev
@@ -156,14 +155,21 @@ the root module, nested libraries and optional Bitcoin Core regtest fixture.
 
 ## Minimal OBTC testnet flow
 
-1. Follow the [public testnet self-test](https://github.com/organicbitcoin/obtcd/blob/master/docs/limited-public-testnet-user-test.md)
-   to verify the node and check the test coin request procedure.
-2. Use the [wallet operations guide](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md)
+1. Follow the [testnet node guide](https://github.com/organicbitcoin/obtcd/blob/master/docs/testnet-join.md)
+   to connect and sync the node. This step requires no coins.
+2. Follow the [wallet operations guide](https://github.com/organicbitcoin/obtcd/blob/master/WALLET_OPERATOR_RUNBOOK.md)
    to create a fresh wallet, connect over loopback, inspect expiry and preview
    a batch. A dry run requires no wallet passphrase.
-3. For the optional UI, keep the wallet running. Set
-   `OBTC_WALLET_RPC_USER` and `OBTC_WALLET_RPC_PASS` locally to the wallet
-   RPC credentials. Keep the private wallet passphrase separate.
+3. For a transfer and renewal, arrange coins with the inviting operator
+   before starting the [shared testnet exercise](https://github.com/organicbitcoin/obtcd/blob/master/docs/limited-public-testnet-user-test.md).
+   There is no public faucet. The [local lab](https://github.com/organicbitcoin/obtcd/blob/master/RUN_LOCAL_DEMO.md)
+   requires no invitation.
+
+### Local wallet UI
+
+For the optional UI, keep the wallet running. Set `OBTC_WALLET_RPC_USER`
+and `OBTC_WALLET_RPC_PASS` locally to the wallet RPC credentials. Keep
+the private wallet passphrase separate.
 
 ```bash
 ./walletapp --wallet-rpc=http://127.0.0.1:19554/
@@ -201,15 +207,13 @@ preview validation.
 
 ## Issues
 
-Use this repository's issue tracker for OBTCWallet bugs, release evidence, and
-mainnet-candidate work:
+For wallet-only questions or bugs, use the
+[wallet issue chooser](https://github.com/organicbitcoin/obtcwallet/issues/new/choose).
+For network operations or resource offers, see
+[Get involved](https://www.organicbitcoin.org/get-involved.html).
 
-<https://github.com/organicbitcoin/obtcwallet/issues>
-
-The dated `mainnet-candidate-2026-07` milestone is closed and retained for
-historical context. Current work is tracked in the issue list without an
-announced launch date. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a
-pull request.
+For sensitive reports, follow [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for proposed changes.
 
 ## License
 

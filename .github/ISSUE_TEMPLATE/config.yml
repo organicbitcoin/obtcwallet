@@ -1,8 +1,14 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Get involved
+    url: https://www.organicbitcoin.org/get-involved.html
+    about: Run a node, maintain a DNS seed or sponsor infrastructure. Learn what is needed before making a public offer.
+  - name: OBTC node and wallet handbook
+    url: https://github.com/organicbitcoin/obtcd/blob/master/docs/index.md
+    about: Choose a local exercise, set up a node or look up wallet operations.
   - name: OBTC public testnet guide
     url: https://github.com/organicbitcoin/obtcd/blob/master/docs/limited-public-testnet-user-test.md
-    about: Start here for the supported node and wallet testnet flow.
+    about: For a transfer and renewal, arrange test coins with the inviting operator first. There is no public faucet.
   - name: OBTC node repository
     url: https://github.com/organicbitcoin/obtcd/issues/new/choose
     about: Use this for confirmed node, peer, chain, mining, or node RPC issues.

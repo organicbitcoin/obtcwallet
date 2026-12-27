@@ -6,9 +6,13 @@ labels: enhancement
 assignees: ''
 ---
 
+For sensitive reports, follow the
+[wallet security policy](https://github.com/organicbitcoin/obtcwallet/blob/master/SECURITY.md).
+Keep credentials, wallet data and private endpoints out of public issues.
+
 ## Problem
 
-What concrete wallet or contributor problem would this solve?
+What wallet problem would this solve?
 
 ## Proposed outcome
 

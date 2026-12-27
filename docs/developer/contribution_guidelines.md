@@ -26,29 +26,15 @@ and development practices.
 
 # Valuable, focused contributions
 
-Focused documentation fixes, reproducible bug reports, test improvements, and
-small usability changes are welcome when they materially improve correctness
-or contributor experience. Automated typo churn, speculative rewrites, and
-changes without a clear project benefit may be closed because every pull
-request requires maintainer review.
-
-First-time contributors do not need to understand the entire wallet. Changes
-to signing, key management, renewal behavior, expiry boundaries, network
-selection, RPC exposure, or funds do require deeper evidence and review. See
-the repository's top-level `CONTRIBUTING.md` for the current entry path and
-review expectations.
-
+Use [the wallet guidelines](../../CONTRIBUTING.md) to prepare a change
+or reproducible report. Keep each proposal focused on a concrete issue.
+Changes to signing, key management, renewal, expiry, network selection,
+RPC exposure or funds require additional evidence and review.
 
 # Minimum Recommended Skillset
 
-The following list is a set of core competencies that we recommend you possess
-before you really start attempting to contribute code to the project.  These are
-not hard requirements as we will gladly accept code contributions as long as
-they follow the guidelines set forth on this page.  That said, if you don't have
-the following basic qualifications you will likely find it quite difficult to
-contribute to the core layers of Bitcoin. However, there are still a number
-of low-hanging fruit which can be tackled without having full competency in the
-areas mentioned below. 
+The skills needed for wallet changes depend on the affected component.
+The following list is a starting point for technical review.
 
 - A reasonable understanding of bitcoin at a high level (see the
   [Required Reading](#required-reading) section for the original white paper)
