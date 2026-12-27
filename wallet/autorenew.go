@@ -230,6 +230,9 @@ func (w *Wallet) ConfigureAutoRenew(cfg AutoRenewRuntimeConfig) error {
 		cfg.ExpiringThresholdBlocks = resolvedPolicy.ExpiringThresholdBlocks
 	}
 
+	// A stopped wallet retains the config for its next Start. Do not
+	// add a new worker while shutdown is waiting for the old one.
+	w.lifecycleMu.Lock()
 	w.autoRenewMu.Lock()
 	if w.autoRenewChanged != nil {
 		close(w.autoRenewChanged)
@@ -240,14 +243,11 @@ func (w *Wallet) ConfigureAutoRenew(cfg AutoRenewRuntimeConfig) error {
 		w.autoRenewNextAllowedRun = time.Time{}
 	}
 
-	w.quitMu.Lock()
-	started := w.started
-	w.quitMu.Unlock()
-
-	if started && cfg.Policy.Enabled && !w.autoRenewLoopRunning {
+	if w.started && cfg.Policy.Enabled && !w.autoRenewLoopRunning {
 		w.startAutoRenewLoopLocked()
 	}
 	w.autoRenewMu.Unlock()
+	w.lifecycleMu.Unlock()
 
 	log.Infof("Auto-renew config updated: enabled=%v interval=%s backoff=%s window=[%d,%d] max_utxos=%d max_feerate_sat_per_kb=%d amount_sat=%d max_renew_amount_per_run_sat=%d minconf=%d",
 		cfg.Policy.Enabled, cfg.Interval, cfg.FailureBackoff,

@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -314,6 +313,51 @@ func TestGetTransaction(t *testing.T) {
 	}
 }
 
+func TestRecentTransactions(t *testing.T) {
+	t.Parallel()
+	w, cleanup := testWallet(t)
+	defer cleanup()
+
+	var hashes []chainhash.Hash
+	err := walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
+		ns := tx.ReadWriteBucket(wtxmgrNamespaceKey)
+		for i, height := range []int32{1, 2, 2, 3, -1, -1} {
+			msg := TstTx.MsgTx().Copy()
+			msg.TxIn[0].PreviousOutPoint.Index = uint32(i)
+			record, err := wtxmgr.NewTxRecordFromMsgTx(
+				msg, time.Unix(int64(100+i), 0),
+			)
+			if err != nil {
+				return err
+			}
+			hashes = append(hashes, record.Hash)
+			var block *wtxmgr.BlockMeta
+			if height > 0 {
+				block = &wtxmgr.BlockMeta{}
+				block.Height = height
+				block.Hash[0] = byte(height)
+				block.Time = time.Unix(int64(height), 0)
+			}
+			if err := w.TxStore.InsertTx(ns, record, block); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	for _, limit := range []int{0, 1, 4, 6, 12} {
+		rows, err := w.RecentTransactions(limit)
+		require.NoError(t, err)
+		require.Len(t, rows, min(limit, len(hashes)))
+		for i, row := range rows {
+			expected, err := w.GetTransaction(hashes[len(hashes)-1-i])
+			require.NoError(t, err)
+			require.Equal(t, *expected, row)
+		}
+	}
+}
+
 // TestGetTransactionConfirmations tests that GetTransaction correctly
 // calculates confirmations for both confirmed and unconfirmed transactions.
 // This is a regression test for a bug where confirmations were set to the
@@ -540,6 +584,42 @@ func TestDuplicateAddressDerivation(t *testing.T) {
 	}
 }
 
+func TestOfflineReceiveAddress(t *testing.T) {
+	t.Parallel()
+	w, cleanup := testWallet(t)
+	defer cleanup()
+	scope := waddrmgr.KeyScopeBIP0084
+
+	// With the mock backend attached, deriving without notification
+	// would create a gap in its watch set.
+	_, err := w.OfflineReceiveAddress(0, scope, true)
+	require.Error(t, err)
+	w.Stop()
+	w.WaitForShutdown()
+	_, err = w.OfflineReceiveAddress(0, scope, false)
+	require.ErrorIs(t, err, ErrWalletShuttingDown)
+
+	w.Start()
+	defer func() {
+		w.Stop()
+		w.WaitForShutdown()
+	}()
+	require.True(t, w.Locked())
+	_, err = w.NewAddress(0, scope)
+	require.Error(t, err)
+	_, err = w.CurrentAddress(0, scope)
+	require.Error(t, err)
+	first, err := w.OfflineReceiveAddress(0, scope, false)
+	require.NoError(t, err)
+	same, err := w.OfflineReceiveAddress(0, scope, false)
+	require.NoError(t, err)
+	require.Equal(t, first, same)
+	next, err := w.OfflineReceiveAddress(0, scope, true)
+	require.NoError(t, err)
+	require.NotEqual(t, first, next)
+	require.True(t, w.Locked())
+}
+
 func TestEndRecovery(t *testing.T) {
 	// This is an unconventional unit test, but I'm trying to keep things as
 	// succint as possible so that this test is readable without having to mock
@@ -558,6 +638,10 @@ func TestEndRecovery(t *testing.T) {
 
 	w, cleanup := testWallet(t)
 
+	// Isolate closing quit from the locker's endRecovery call. The test
+	// helper normally unlocks with a timer, so shutdown would also lock
+	// the manager and cancel recovery. TestStopDuringRecovery covers that.
+	require.NoError(t, w.Unlock([]byte("world"), nil))
 	blockHashCalled := make(chan struct{})
 
 	chainClient := &mockChainClient{
@@ -601,7 +685,10 @@ func TestEndRecovery(t *testing.T) {
 	w.quitMu.Lock()
 	close(w.quit)
 	w.quitMu.Unlock()
-	// Continues scanning.
+	// Join the locker first so its scheduling cannot affect the assertion.
+	// This first recovery goroutine is deliberately outside w.wg.
+	w.WaitForShutdown()
+	require.False(t, w.Manager.IsLocked())
 	getBlockHashCalls(3)
 
 	// We're done with this one
@@ -610,6 +697,8 @@ func TestEndRecovery(t *testing.T) {
 	case <-blockHashCalled:
 	case <-recoveryDone:
 	}
+	<-recoveryDone
+	require.NoError(t, w.db.Close())
 	cleanup()
 
 	// Try again.
@@ -657,7 +746,88 @@ func TestEndRecovery(t *testing.T) {
 		t.Fatal("WaitForShutdown never returned")
 	}
 
-	if !strings.EqualFold(err.Error(), "recovery: forced shutdown") {
-		t.Fatal("wrong error")
+	require.NoError(t, w.db.Close())
+	require.EqualError(t, err, "recovery: forced shutdown")
+}
+
+// A sync worker can arrive after Stop. It must exit before using the
+// address manager or making another backend request.
+func TestRecoveryAfterStop(t *testing.T) {
+	quit := make(chan struct{})
+	close(quit)
+	w := &Wallet{quit: quit}
+	err := w.recovery(&mockChainClient{}, &waddrmgr.BlockStamp{})
+	require.ErrorIs(t, err, ErrWalletShuttingDown)
+	select {
+	case <-w.endRecovery():
+	default:
+		t.Fatal("late recovery left an open completion channel")
 	}
+}
+
+// Stop and the locker must wait for active recovery to release the manager.
+// Hold the first request in flight until cancellation has been observed.
+func TestStopDuringRecovery(t *testing.T) {
+	w, cleanup := testWallet(t)
+	defer cleanup()
+	defer func() {
+		w.Stop()
+		w.WaitForShutdown()
+		require.NoError(t, w.db.Close())
+	}()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var calls atomic.Int32
+	client := &mockChainClient{
+		getBestBlockHeight: 10,
+		getBlockHeader:     &wire.BlockHeader{},
+		getBlockHashFunc: func() (*chainhash.Hash, error) {
+			if calls.Add(1) != 1 {
+				return nil, fmt.Errorf("unexpected extra recovery request")
+			}
+			close(entered)
+			<-release
+			return &chainhash.Hash{}, nil
+		},
+	}
+	result := make(chan error, 1)
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		result <- w.recovery(client, &waddrmgr.BlockStamp{})
+	}()
+	select {
+	case <-entered:
+	case err := <-result:
+		t.Fatalf("recovery exited before the first block request: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery did not request a block")
+	}
+	done := make(chan struct{})
+	go func() {
+		w.Stop()
+		w.WaitForShutdown()
+		close(done)
+	}()
+	select {
+	case <-w.quitChan():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not signal shutdown before waiting for recovery")
+	}
+	syncer := w.recovering.Load().(*recoverySyncer)
+	require.Eventually(t, func() bool {
+		return atomic.LoadUint32(&syncer.quit) == 1
+	}, time.Second, time.Millisecond)
+	require.False(t, w.Manager.IsLocked(), "locked while recovery still held the manager")
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not finish after releasing the block request")
+	}
+	require.EqualError(t, <-result, "recovery: forced shutdown")
+	require.EqualValues(t, 1, calls.Load())
+	require.True(t, w.Manager.IsLocked())
 }

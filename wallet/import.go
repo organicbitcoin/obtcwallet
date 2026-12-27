@@ -501,6 +501,12 @@ func (w *Wallet) ImportPublicKey(pubKey *btcec.PublicKey,
 		return err
 	}
 
+	// Check the backend before committing the import.
+	client, err := w.requireChainClient()
+	if err != nil {
+		return err
+	}
+
 	// TODO: Perform rescan if requested.
 	var addr waddrmgr.ManagedAddress
 	err = walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
@@ -514,7 +520,7 @@ func (w *Wallet) ImportPublicKey(pubKey *btcec.PublicKey,
 
 	log.Infof("Imported address %v", addr.Address())
 
-	err = w.chainClient.NotifyReceived([]btcutil.Address{addr.Address()})
+	err = client.NotifyReceived([]btcutil.Address{addr.Address()})
 	if err != nil {
 		return fmt.Errorf("unable to subscribe for address "+
 			"notifications: %w", err)
@@ -536,6 +542,12 @@ func (w *Wallet) ImportTaprootScript(scope waddrmgr.KeyScope,
 		return nil, err
 	}
 
+	// Check the backend before committing the import.
+	client, err := w.requireChainClient()
+	if err != nil {
+		return nil, err
+	}
+
 	// The starting block for the key is the genesis block unless otherwise
 	// specified.
 	if bs == nil {
@@ -547,8 +559,8 @@ func (w *Wallet) ImportTaprootScript(scope waddrmgr.KeyScope,
 	} else if bs.Timestamp.IsZero() {
 		// Only update the new birthday time from default value if we
 		// actually have timestamp info in the header.
-		header, err := w.chainClient.GetBlockHeader(&bs.Hash)
-		if err == nil {
+		header, err := client.GetBlockHeader(&bs.Hash)
+		if err == nil && header != nil {
 			bs.Timestamp = header.Timestamp
 		}
 	}
@@ -568,7 +580,7 @@ func (w *Wallet) ImportTaprootScript(scope waddrmgr.KeyScope,
 
 	log.Infof("Imported address %v", addr.Address())
 
-	err = w.chainClient.NotifyReceived([]btcutil.Address{addr.Address()})
+	err = client.NotifyReceived([]btcutil.Address{addr.Address()})
 	if err != nil {
 		return nil, fmt.Errorf("unable to subscribe for address "+
 			"notifications: %w", err)
@@ -591,6 +603,12 @@ func (w *Wallet) ImportPrivateKey(scope waddrmgr.KeyScope, wif *btcutil.WIF,
 		return "", err
 	}
 
+	// Check the backend before committing the import.
+	client, err := w.requireChainClient()
+	if err != nil {
+		return "", err
+	}
+
 	// The starting block for the key is the genesis block unless otherwise
 	// specified.
 	if bs == nil {
@@ -602,8 +620,8 @@ func (w *Wallet) ImportPrivateKey(scope waddrmgr.KeyScope, wif *btcutil.WIF,
 	} else if bs.Timestamp.IsZero() {
 		// Only update the new birthday time from default value if we
 		// actually have timestamp info in the header.
-		header, err := w.chainClient.GetBlockHeader(&bs.Hash)
-		if err == nil {
+		header, err := client.GetBlockHeader(&bs.Hash)
+		if err == nil && header != nil {
 			bs.Timestamp = header.Timestamp
 		}
 	}
@@ -666,7 +684,7 @@ func (w *Wallet) ImportPrivateKey(scope waddrmgr.KeyScope, wif *btcutil.WIF,
 		// required to be read, so discard the return value.
 		_ = w.SubmitRescan(job)
 	} else {
-		err := w.chainClient.NotifyReceived([]btcutil.Address{addr})
+		err := client.NotifyReceived([]btcutil.Address{addr})
 		if err != nil {
 			return "", fmt.Errorf("failed to subscribe for address ntfns for "+
 				"address %s: %w", addr.EncodeAddress(), err)

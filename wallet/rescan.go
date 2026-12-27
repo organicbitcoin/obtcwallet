@@ -5,6 +5,11 @@
 package wallet
 
 import (
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
@@ -48,20 +53,26 @@ type rescanBatch struct {
 	outpoints   map[wire.OutPoint]btcutil.Address
 	bs          waddrmgr.BlockStamp
 	errChans    []chan error
+	rpcFailed   chan struct{}
+	doneOnce    sync.Once
 }
 
 // SubmitRescan submits a RescanJob to the RescanManager.  A channel is
 // returned with the final error of the rescan.  The channel is buffered
 // and does not need to be read to prevent a deadlock.
 func (w *Wallet) SubmitRescan(job *RescanJob) <-chan error {
-	errChan := make(chan error, 1)
-	job.err = errChan
+	// A caller can retry the same job or reuse its buffers as soon as
+	// SubmitRescan returns. The queue owns a separate request and result.
+	request := *job
+	request.err = make(chan error, 1)
+	request.Addrs = slices.Clone(job.Addrs)
+	request.OutPoints = maps.Clone(job.OutPoints)
 	select {
-	case w.rescanAddJob <- job:
+	case w.rescanAddJob <- &request:
 	case <-w.quitChan():
-		errChan <- ErrWalletShuttingDown
+		request.err <- ErrWalletShuttingDown
 	}
-	return errChan
+	return request.err
 }
 
 // batch creates the rescanBatch for a single rescan job.
@@ -72,6 +83,7 @@ func (job *RescanJob) batch() *rescanBatch {
 		outpoints:   job.OutPoints,
 		bs:          job.BlockStamp,
 		errChans:    []chan error{job.err},
+		rpcFailed:   make(chan struct{}),
 	}
 }
 
@@ -84,9 +96,10 @@ func (b *rescanBatch) merge(job *RescanJob) {
 	}
 	b.addrs = append(b.addrs, job.Addrs...)
 
-	for op, addr := range job.OutPoints {
-		b.outpoints[op] = addr
+	if b.outpoints == nil && len(job.OutPoints) != 0 {
+		b.outpoints = make(map[wire.OutPoint]btcutil.Address, len(job.OutPoints))
 	}
+	maps.Copy(b.outpoints, job.OutPoints)
 
 	if job.BlockStamp.Height < b.bs.Height {
 		b.bs = job.BlockStamp
@@ -94,13 +107,16 @@ func (b *rescanBatch) merge(job *RescanJob) {
 	b.errChans = append(b.errChans, job.err)
 }
 
-// done iterates through all error channels, duplicating sending the error
-// to inform callers that the rescan finished (or could not complete due
-// to an error).
+// done reports a single result per job even if shutdown races the RPC.
 func (b *rescanBatch) done(err error) {
-	for _, c := range b.errChans {
-		c <- err
-	}
+	b.doneOnce.Do(func() {
+		if err != nil {
+			close(b.rpcFailed)
+		}
+		for _, c := range b.errChans {
+			c <- err
+		}
+	})
 }
 
 // rescanBatchHandler handles incoming rescan request, serializing rescan
@@ -111,28 +127,49 @@ func (w *Wallet) rescanBatchHandler() {
 
 	var curBatch, nextBatch *rescanBatch
 	quit := w.quitChan()
+	defer func() {
+		if curBatch != nil {
+			curBatch.done(ErrWalletShuttingDown)
+		}
+		if nextBatch != nil {
+			nextBatch.done(ErrWalletShuttingDown)
+		}
+	}()
+
+	// An RPC failure may have no corresponding RescanFinished notification.
+	// Only the currently active batch can advance the queue. A successful
+	// RPC may only have started the scan, so still wait for its notification.
+	advance := func() bool {
+		curBatch, nextBatch = nextBatch, nil
+		if curBatch == nil {
+			return true
+		}
+		select {
+		case w.rescanBatch <- curBatch:
+			return true
+		case <-quit:
+			return false
+		}
+	}
 
 	for {
+		var failed <-chan struct{}
+		if curBatch != nil {
+			failed = curBatch.rpcFailed
+		}
 		select {
+		case <-failed:
+			if !advance() {
+				return
+			}
 		case job := <-w.rescanAddJob:
-			if curBatch == nil {
-				// Set current batch as this job and send
-				// request.
-				curBatch = job.batch()
-				select {
-				case w.rescanBatch <- curBatch:
-				case <-quit:
-					job.err <- ErrWalletShuttingDown
-					return
-				}
+			if nextBatch == nil {
+				nextBatch = job.batch()
 			} else {
-				// Create next batch if it doesn't exist, or
-				// merge the job.
-				if nextBatch == nil {
-					nextBatch = job.batch()
-				} else {
-					nextBatch.merge(job)
-				}
+				nextBatch.merge(job)
+			}
+			if curBatch == nil && !advance() {
+				return
 			}
 
 		case n := <-w.rescanNotifications:
@@ -150,9 +187,6 @@ func (w *Wallet) rescanBatchHandler() {
 					Notification: *n,
 				}:
 				case <-quit:
-					for _, errChan := range curBatch.errChans {
-						errChan <- ErrWalletShuttingDown
-					}
 					return
 				}
 
@@ -169,23 +203,11 @@ func (w *Wallet) rescanBatchHandler() {
 					Notification: n,
 				}:
 				case <-quit:
-					for _, errChan := range curBatch.errChans {
-						errChan <- ErrWalletShuttingDown
-					}
 					return
 				}
 
-				curBatch, nextBatch = nextBatch, nil
-
-				if curBatch != nil {
-					select {
-					case w.rescanBatch <- curBatch:
-					case <-quit:
-						for _, errChan := range curBatch.errChans {
-							errChan <- ErrWalletShuttingDown
-						}
-						return
-					}
+				if !advance() {
+					return
 				}
 
 			default:
@@ -294,6 +316,11 @@ func (w *Wallet) rescanWithTarget(addrs []btcutil.Address,
 			return err
 		}
 
+		// A parsed script may still have no address. Silently skipping
+		// this credit would leave its spends outside the watch set.
+		if len(outputAddrs) == 0 {
+			return fmt.Errorf("cannot rescan output %v: script has no address", output.OutPoint)
+		}
 		outpoints[output.OutPoint] = outputAddrs[0]
 	}
 
