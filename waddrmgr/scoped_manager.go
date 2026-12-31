@@ -334,6 +334,15 @@ func (s *ScopedKeyManager) Close() {
 	s.zeroSensitivePublicData()
 }
 
+// An address-only scan returns btcutil.Address values. Its temporary
+// managed objects must not be retained in the next unlock's work queue.
+type addressUse uint8
+
+const (
+	manageAddress addressUse = iota
+	scanAddress
+)
+
 // keyToManaged returns a new managed address for the provided derived key and
 // its derivation path which consists of the account, branch, and index.
 //
@@ -341,7 +350,7 @@ func (s *ScopedKeyManager) Close() {
 //
 // This function MUST be called with the manager lock held for writes.
 func (s *ScopedKeyManager) keyToManaged(derivedKey *hdkeychain.ExtendedKey,
-	derivationPath DerivationPath, acctInfo *accountInfo) (
+	derivationPath DerivationPath, acctInfo *accountInfo, use addressUse) (
 	ManagedAddress, error) {
 
 	// Choose the appropriate type of address to derive since it's possible
@@ -361,7 +370,7 @@ func (s *ScopedKeyManager) keyToManaged(derivedKey *hdkeychain.ExtendedKey,
 		return nil, err
 	}
 
-	if !derivedKey.IsPrivate() {
+	if use == manageAddress && !derivedKey.IsPrivate() {
 		// Add the managed address to the list of addresses that need
 		// their private keys derived when the address manager is next
 		// unlocked.
@@ -531,7 +540,9 @@ func (s *ScopedKeyManager) loadAccountInfo(ns walletdb.ReadBucket,
 	if err != nil {
 		return nil, err
 	}
-	lastExtAddr, err := s.keyToManaged(lastExtKey, lastExtAddrPath, acctInfo)
+	lastExtAddr, err := s.keyToManaged(
+		lastExtKey, lastExtAddrPath, acctInfo, manageAddress,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +564,9 @@ func (s *ScopedKeyManager) loadAccountInfo(ns walletdb.ReadBucket,
 	if err != nil {
 		return nil, err
 	}
-	lastIntAddr, err := s.keyToManaged(lastIntKey, lastIntAddrPath, acctInfo)
+	lastIntAddr, err := s.keyToManaged(
+		lastIntKey, lastIntAddrPath, acctInfo, manageAddress,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -736,7 +749,7 @@ func (s *ScopedKeyManager) DeriveFromKeyPath(ns walletdb.ReadBucket,
 	if err != nil {
 		return nil, err
 	}
-	return s.keyToManaged(addrKey, kp, acctInfo)
+	return s.keyToManaged(addrKey, kp, acctInfo, manageAddress)
 }
 
 // deriveKeyFromPath returns either a public or private derived extended key
@@ -773,9 +786,10 @@ func (s *ScopedKeyManager) deriveKeyFromPath(ns walletdb.ReadBucket,
 //
 // This function MUST be called with the manager lock held for writes.
 func (s *ScopedKeyManager) chainAddressRowToManaged(ns walletdb.ReadBucket,
-	row *dbChainAddressRow) (ManagedAddress, error) {
+	row *dbChainAddressRow, use addressUse) (ManagedAddress, error) {
 
-	private := !s.rootManager.IsLocked() && !s.rootManager.WatchOnly()
+	private := use == manageAddress && !s.rootManager.IsLocked() &&
+		!s.rootManager.WatchOnly()
 
 	addressKey, acctKey, masterKeyFingerprint, err := s.deriveKeyFromPath(
 		ns, row.account, row.branch, row.index, private,
@@ -795,7 +809,7 @@ func (s *ScopedKeyManager) chainAddressRowToManaged(ns walletdb.ReadBucket,
 			Branch:               row.branch,
 			Index:                row.index,
 			MasterKeyFingerprint: masterKeyFingerprint,
-		}, acctInfo,
+		}, acctInfo, use,
 	)
 }
 
@@ -870,11 +884,11 @@ func (s *ScopedKeyManager) witnessScriptAddressRowToManaged(
 //
 // This function MUST be called with the manager lock held for writes.
 func (s *ScopedKeyManager) rowInterfaceToManaged(ns walletdb.ReadBucket,
-	rowInterface interface{}) (ManagedAddress, error) {
+	rowInterface interface{}, use addressUse) (ManagedAddress, error) {
 
 	switch row := rowInterface.(type) {
 	case *dbChainAddressRow:
-		return s.chainAddressRowToManaged(ns, row)
+		return s.chainAddressRowToManaged(ns, row, use)
 
 	case *dbImportedAddressRow:
 		return s.importedAddressRowToManaged(row)
@@ -911,7 +925,7 @@ func (s *ScopedKeyManager) loadAndCacheAddress(ns walletdb.ReadBucket,
 
 	// Create a new managed address for the specific type of address based
 	// on type.
-	managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface)
+	managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface, manageAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -2402,7 +2416,7 @@ func (s *ScopedKeyManager) ForEachAccountAddress(ns walletdb.ReadBucket,
 	defer s.mtx.Unlock()
 
 	addrFn := func(rowInterface interface{}) error {
-		managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface)
+		managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface, manageAddress)
 		if err != nil {
 			return err
 		}
@@ -2435,7 +2449,7 @@ func (s *ScopedKeyManager) ForEachActiveAddress(ns walletdb.ReadBucket,
 	defer s.mtx.Unlock()
 
 	addrFn := func(rowInterface interface{}) error {
-		managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface)
+		managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface, scanAddress)
 		if err != nil {
 			return err
 		}
@@ -2459,7 +2473,7 @@ func (s *ScopedKeyManager) ForEachInternalActiveAddress(ns walletdb.ReadBucket,
 	defer s.mtx.Unlock()
 
 	addrFn := func(rowInterface interface{}) error {
-		managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface)
+		managedAddr, err := s.rowInterfaceToManaged(ns, rowInterface, scanAddress)
 		if err != nil {
 			return err
 		}
