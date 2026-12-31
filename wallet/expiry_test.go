@@ -89,58 +89,58 @@ func TestEvaluateRenewalRiskBoundaries(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name                   string
-		tip                    int32
-		expiry                 int32
-		warning                int32
-		wantRisk               RenewalRisk
+		name                  string
+		tip                   int32
+		expiry                int32
+		warning               int32
+		wantRisk              RenewalRisk
 		wantRenewableNext     bool
-		wantNearWarning        bool
+		wantNearWarning       bool
 		wantBlocksUntilLatest int32
 	}{
 		{
-			name:                   "outside warning window",
-			tip:                    87,
-			expiry:                 100,
-			warning:                12,
-			wantRisk:               RenewalRiskOK,
-			wantRenewableNext:      true,
+			name:                  "outside warning window",
+			tip:                   87,
+			expiry:                100,
+			warning:               12,
+			wantRisk:              RenewalRiskOK,
+			wantRenewableNext:     true,
 			wantBlocksUntilLatest: 12,
 		},
 		{
-			name:                   "warning boundary included",
-			tip:                    88,
-			expiry:                 100,
-			warning:                12,
-			wantRisk:               RenewalRiskNearExpiry,
-			wantRenewableNext:      true,
-			wantNearWarning:        true,
+			name:                  "warning boundary included",
+			tip:                   88,
+			expiry:                100,
+			warning:               12,
+			wantRisk:              RenewalRiskNearExpiry,
+			wantRenewableNext:     true,
+			wantNearWarning:       true,
 			wantBlocksUntilLatest: 11,
 		},
 		{
-			name:                   "one block before expiry is too late for next block",
-			tip:                    99,
-			expiry:                 100,
-			warning:                12,
-			wantRisk:               RenewalRiskTooLateNextBlock,
-			wantNearWarning:        true,
+			name:                  "one block before expiry is too late for next block",
+			tip:                   99,
+			expiry:                100,
+			warning:               12,
+			wantRisk:              RenewalRiskTooLateNextBlock,
+			wantNearWarning:       true,
 			wantBlocksUntilLatest: 0,
 		},
 		{
-			name:                   "expired at expiry height",
-			tip:                    100,
-			expiry:                 100,
-			warning:                12,
-			wantRisk:               RenewalRiskExpired,
+			name:                  "expired at expiry height",
+			tip:                   100,
+			expiry:                100,
+			warning:               12,
+			wantRisk:              RenewalRiskExpired,
 			wantBlocksUntilLatest: 0,
 		},
 		{
-			name:                   "negative warning clamps to zero",
-			tip:                    98,
-			expiry:                 100,
-			warning:                -1,
-			wantRisk:               RenewalRiskOK,
-			wantRenewableNext:      true,
+			name:                  "negative warning clamps to zero",
+			tip:                   98,
+			expiry:                100,
+			warning:               -1,
+			wantRisk:              RenewalRiskOK,
+			wantRenewableNext:     true,
 			wantBlocksUntilLatest: 1,
 		},
 	}
