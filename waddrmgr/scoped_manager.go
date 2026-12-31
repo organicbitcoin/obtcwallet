@@ -1175,6 +1175,11 @@ func (s *ScopedKeyManager) nextAddresses(ns walletdb.ReadWriteBucket,
 				diskAddr.Address().String(),
 				ma.Address().String())
 		}
+
+		// The read-back already queued this address if the manager was
+		// locked. Return that same object so an unlock before OnCommit
+		// cannot leave the caller or cache with an unprocessed copy.
+		info.managedAddr = diskAddr
 	}
 
 	managedAddresses := make([]ManagedAddress, 0, len(addressInfo))
@@ -1197,13 +1202,6 @@ func (s *ScopedKeyManager) nextAddresses(ns walletdb.ReadWriteBucket,
 		for _, info := range addressInfo {
 			ma := info.managedAddr
 			s.addrs[addrKey(ma.Address().ScriptAddress())] = ma
-
-			// Add the new managed address to the list of addresses
-			// that need their private keys derived when the
-			// address manager is next unlocked.
-			if s.rootManager.IsLocked() && !watchOnly {
-				s.deriveOnUnlock = append(s.deriveOnUnlock, info)
-			}
 		}
 
 		// Set the last address and next address for tracking.
@@ -1919,6 +1917,10 @@ func (s *ScopedKeyManager) ImportPrivateKey(ns walletdb.ReadWriteBucket,
 		return nil, managerError(ErrWrongNet, str, nil)
 	}
 
+	// Imports also update the root's start block. Take the root first.
+	s.rootManager.mtx.Lock()
+	defer s.rootManager.mtx.Unlock()
+
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 
@@ -1964,6 +1966,10 @@ func (s *ScopedKeyManager) ImportPrivateKey(ns walletdb.ReadWriteBucket,
 func (s *ScopedKeyManager) ImportPublicKey(ns walletdb.ReadWriteBucket,
 	pubKey *btcec.PublicKey, bs *BlockStamp) (ManagedAddress, error) {
 
+	// Imports also update the root's start block. Take the root first.
+	s.rootManager.mtx.Lock()
+	defer s.rootManager.mtx.Unlock()
+
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 
@@ -1980,7 +1986,7 @@ func (s *ScopedKeyManager) ImportPublicKey(ns walletdb.ReadWriteBucket,
 
 // importPublicKey imports a public key into the address manager and updates the
 // wallet's start block if necessary. An error is returned if the public key
-// already exists.
+// already exists. The caller must hold the root and scope write locks.
 func (s *ScopedKeyManager) importPublicKey(ns walletdb.ReadWriteBucket,
 	serializedPubKey, encryptedPrivKey []byte, addrType AddressType,
 	bs *BlockStamp) error {
@@ -2039,10 +2045,8 @@ func (s *ScopedKeyManager) importPublicKey(ns walletdb.ReadWriteBucket,
 
 	// The start block needs to be updated when the newly imported address
 	// is before the current one.
-	s.rootManager.mtx.Lock()
 	updateStartBlock := bs != nil &&
 		bs.Height < s.rootManager.syncState.startBlock.Height
-	s.rootManager.mtx.Unlock()
 
 	// Save the new imported address to the db and update start block (if
 	// needed) in a single transaction.
@@ -2064,9 +2068,7 @@ func (s *ScopedKeyManager) importPublicKey(ns walletdb.ReadWriteBucket,
 	// Now that the database has been updated, update the start block in
 	// memory too if needed.
 	if updateStartBlock {
-		s.rootManager.mtx.Lock()
 		s.rootManager.syncState.startBlock = *bs
-		s.rootManager.mtx.Unlock()
 	}
 
 	return nil
@@ -2197,13 +2199,12 @@ func (s *ScopedKeyManager) importScriptAddress(ns walletdb.ReadWriteBucket,
 	witnessVersion byte, isSecretScript bool) (ManagedScriptAddress,
 	error) {
 
+	// Imports also update the root's start block. Take the root first.
+	s.rootManager.mtx.Lock()
+	defer s.rootManager.mtx.Unlock()
+
 	s.mtx.Lock()
-	unlockNeeded := true
-	defer func() {
-		if unlockNeeded {
-			s.mtx.Unlock()
-		}
-	}()
+	defer s.mtx.Unlock()
 
 	// The manager must be unlocked to encrypt the imported script.
 	if isSecretScript && s.rootManager.IsLocked() {
@@ -2254,12 +2255,8 @@ func (s *ScopedKeyManager) importScriptAddress(ns walletdb.ReadWriteBucket,
 
 	// The start block needs to be updated when the newly imported address
 	// is before the current one.
-	updateStartBlock := false
-	s.rootManager.mtx.RLock()
-	if bs.Height < s.rootManager.syncState.startBlock.Height {
-		updateStartBlock = true
-	}
-	s.rootManager.mtx.RUnlock()
+	updateStartBlock := bs != nil &&
+		bs.Height < s.rootManager.syncState.startBlock.Height
 
 	// Save the new imported address to the db and update start block (if
 	// needed) in a single transaction.
@@ -2321,16 +2318,7 @@ func (s *ScopedKeyManager) importScriptAddress(ns walletdb.ReadWriteBucket,
 	s.addrs[addrKey(scriptIdent)] = managedAddr
 
 	if updateStartBlock {
-		// Now that the database has been updated, update the start block in
-		// memory too if needed. Ensure the manager lock goes outside the scoped
-		// manager lock.
-		s.mtx.Unlock()
-		unlockNeeded = false
-		s.rootManager.mtx.Lock()
-		if bs.Height < s.rootManager.syncState.startBlock.Height {
-			s.rootManager.syncState.startBlock = *bs
-		}
-		s.rootManager.mtx.Unlock()
+		s.rootManager.syncState.startBlock = *bs
 	}
 
 	return managedAddr, nil
