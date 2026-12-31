@@ -835,8 +835,10 @@ type GetExpiryRiskRequest struct {
 	Limit            uint32                 `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
 	BeforeHeight     int32                  `protobuf:"varint,7,opt,name=before_height,json=beforeHeight,proto3" json:"before_height,omitempty"`
 	Policy           *ExpiryPolicy          `protobuf:"bytes,8,opt,name=policy,proto3" json:"policy,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Optional. Apply to confirmed outputs before the result limit.
+	RenewalFilter *RenewalFilter `protobuf:"bytes,9,opt,name=renewal_filter,json=renewalFilter,proto3" json:"renewal_filter,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetExpiryRiskRequest) Reset() {
@@ -925,14 +927,23 @@ func (x *GetExpiryRiskRequest) GetPolicy() *ExpiryPolicy {
 	return nil
 }
 
+func (x *GetExpiryRiskRequest) GetRenewalFilter() *RenewalFilter {
+	if x != nil {
+		return x.RenewalFilter
+	}
+	return nil
+}
+
 type GetExpiryRiskResponse struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Meta            *ResponseMeta          `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
-	TipHeight       int32                  `protobuf:"varint,2,opt,name=tip_height,json=tipHeight,proto3" json:"tip_height,omitempty"`
-	EffectivePolicy *ExpiryPolicy          `protobuf:"bytes,3,opt,name=effective_policy,json=effectivePolicy,proto3" json:"effective_policy,omitempty"`
-	Items           []*ExpiryRisk          `protobuf:"bytes,4,rep,name=items,proto3" json:"items,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Meta                 *ResponseMeta          `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	TipHeight            int32                  `protobuf:"varint,2,opt,name=tip_height,json=tipHeight,proto3" json:"tip_height,omitempty"`
+	EffectivePolicy      *ExpiryPolicy          `protobuf:"bytes,3,opt,name=effective_policy,json=effectivePolicy,proto3" json:"effective_policy,omitempty"`
+	Items                []*ExpiryRisk          `protobuf:"bytes,4,rep,name=items,proto3" json:"items,omitempty"`
+	RenewalFilterApplied bool                   `protobuf:"varint,5,opt,name=renewal_filter_applied,json=renewalFilterApplied,proto3" json:"renewal_filter_applied,omitempty"`
+	Truncated            bool                   `protobuf:"varint,6,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *GetExpiryRiskResponse) Reset() {
@@ -991,6 +1002,20 @@ func (x *GetExpiryRiskResponse) GetItems() []*ExpiryRisk {
 		return x.Items
 	}
 	return nil
+}
+
+func (x *GetExpiryRiskResponse) GetRenewalFilterApplied() bool {
+	if x != nil {
+		return x.RenewalFilterApplied
+	}
+	return false
+}
+
+func (x *GetExpiryRiskResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
 }
 
 type TransactionSummary struct {
@@ -3889,6 +3914,91 @@ func (x *ListOperationsResponse) GetOperations() []*Operation {
 	return nil
 }
 
+// Eligibility for displaying renewal candidates. Never authorizes a spend.
+type RenewalFilter struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	IncludeExpired    bool                   `protobuf:"varint,1,opt,name=include_expired,json=includeExpired,proto3" json:"include_expired,omitempty"`
+	IncludeNearExpiry bool                   `protobuf:"varint,2,opt,name=include_near_expiry,json=includeNearExpiry,proto3" json:"include_near_expiry,omitempty"`
+	NearExpiryBlocks  int32                  `protobuf:"varint,3,opt,name=near_expiry_blocks,json=nearExpiryBlocks,proto3" json:"near_expiry_blocks,omitempty"`
+	UseWindow         bool                   `protobuf:"varint,4,opt,name=use_window,json=useWindow,proto3" json:"use_window,omitempty"`
+	WindowStart       int32                  `protobuf:"varint,5,opt,name=window_start,json=windowStart,proto3" json:"window_start,omitempty"`
+	WindowEnd         int32                  `protobuf:"varint,6,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *RenewalFilter) Reset() {
+	*x = RenewalFilter{}
+	mi := &file_agentwallet_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenewalFilter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenewalFilter) ProtoMessage() {}
+
+func (x *RenewalFilter) ProtoReflect() protoreflect.Message {
+	mi := &file_agentwallet_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenewalFilter.ProtoReflect.Descriptor instead.
+func (*RenewalFilter) Descriptor() ([]byte, []int) {
+	return file_agentwallet_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *RenewalFilter) GetIncludeExpired() bool {
+	if x != nil {
+		return x.IncludeExpired
+	}
+	return false
+}
+
+func (x *RenewalFilter) GetIncludeNearExpiry() bool {
+	if x != nil {
+		return x.IncludeNearExpiry
+	}
+	return false
+}
+
+func (x *RenewalFilter) GetNearExpiryBlocks() int32 {
+	if x != nil {
+		return x.NearExpiryBlocks
+	}
+	return 0
+}
+
+func (x *RenewalFilter) GetUseWindow() bool {
+	if x != nil {
+		return x.UseWindow
+	}
+	return false
+}
+
+func (x *RenewalFilter) GetWindowStart() int32 {
+	if x != nil {
+		return x.WindowStart
+	}
+	return 0
+}
+
+func (x *RenewalFilter) GetWindowEnd() int32 {
+	if x != nil {
+		return x.WindowEnd
+	}
+	return 0
+}
+
 var File_agentwallet_proto protoreflect.FileDescriptor
 
 const file_agentwallet_proto_rawDesc = "" +
@@ -3961,7 +4071,7 @@ const file_agentwallet_proto_rawDesc = "" +
 	"\x10blocks_to_expiry\x18\x05 \x01(\x05R\x0eblocksToExpiry\x12$\n" +
 	"\x0edays_to_expiry\x18\x06 \x01(\x05R\fdaysToExpiry\x12\x16\n" +
 	"\x06status\x18\a \x01(\tR\x06status\x12\x1b\n" +
-	"\tdust_risk\x18\b \x01(\bR\bdustRisk\"\xc7\x02\n" +
+	"\tdust_risk\x18\b \x01(\bR\bdustRisk\"\x8d\x03\n" +
 	"\x14GetExpiryRiskRequest\x12/\n" +
 	"\x04meta\x18\x01 \x01(\v2\x1b.agentwalletrpc.RequestMetaR\x04meta\x12\x1b\n" +
 	"\twallet_id\x18\x02 \x01(\tR\bwalletId\x12%\n" +
@@ -3970,13 +4080,16 @@ const file_agentwallet_proto_rawDesc = "" +
 	"\x11min_confirmations\x18\x05 \x01(\x05R\x10minConfirmations\x12\x14\n" +
 	"\x05limit\x18\x06 \x01(\rR\x05limit\x12#\n" +
 	"\rbefore_height\x18\a \x01(\x05R\fbeforeHeight\x124\n" +
-	"\x06policy\x18\b \x01(\v2\x1c.agentwalletrpc.ExpiryPolicyR\x06policy\"\xe3\x01\n" +
+	"\x06policy\x18\b \x01(\v2\x1c.agentwalletrpc.ExpiryPolicyR\x06policy\x12D\n" +
+	"\x0erenewal_filter\x18\t \x01(\v2\x1d.agentwalletrpc.RenewalFilterR\rrenewalFilter\"\xb7\x02\n" +
 	"\x15GetExpiryRiskResponse\x120\n" +
 	"\x04meta\x18\x01 \x01(\v2\x1c.agentwalletrpc.ResponseMetaR\x04meta\x12\x1d\n" +
 	"\n" +
 	"tip_height\x18\x02 \x01(\x05R\ttipHeight\x12G\n" +
 	"\x10effective_policy\x18\x03 \x01(\v2\x1c.agentwalletrpc.ExpiryPolicyR\x0feffectivePolicy\x120\n" +
-	"\x05items\x18\x04 \x03(\v2\x1a.agentwalletrpc.ExpiryRiskR\x05items\"\xb7\x03\n" +
+	"\x05items\x18\x04 \x03(\v2\x1a.agentwalletrpc.ExpiryRiskR\x05items\x124\n" +
+	"\x16renewal_filter_applied\x18\x05 \x01(\bR\x14renewalFilterApplied\x12\x1c\n" +
+	"\ttruncated\x18\x06 \x01(\bR\ttruncated\"\xb7\x03\n" +
 	"\x12TransactionSummary\x12\x1f\n" +
 	"\vinput_count\x18\x01 \x01(\x05R\n" +
 	"inputCount\x12!\n" +
@@ -4250,7 +4363,16 @@ const file_agentwallet_proto_rawDesc = "" +
 	"\x04meta\x18\x01 \x01(\v2\x1c.agentwalletrpc.ResponseMetaR\x04meta\x129\n" +
 	"\n" +
 	"operations\x18\x02 \x03(\v2\x19.agentwalletrpc.OperationR\n" +
-	"operations2\xad\f\n" +
+	"operations\"\xf7\x01\n" +
+	"\rRenewalFilter\x12'\n" +
+	"\x0finclude_expired\x18\x01 \x01(\bR\x0eincludeExpired\x12.\n" +
+	"\x13include_near_expiry\x18\x02 \x01(\bR\x11includeNearExpiry\x12,\n" +
+	"\x12near_expiry_blocks\x18\x03 \x01(\x05R\x10nearExpiryBlocks\x12\x1d\n" +
+	"\n" +
+	"use_window\x18\x04 \x01(\bR\tuseWindow\x12!\n" +
+	"\fwindow_start\x18\x05 \x01(\x05R\vwindowStart\x12\x1d\n" +
+	"\n" +
+	"window_end\x18\x06 \x01(\x05R\twindowEnd2\xad\f\n" +
 	"\x12AgentWalletService\x12_\n" +
 	"\x0eGetWalletState\x12%.agentwalletrpc.GetWalletStateRequest\x1a&.agentwalletrpc.GetWalletStateResponse\x12P\n" +
 	"\tListUtxos\x12 .agentwalletrpc.ListUtxosRequest\x1a!.agentwalletrpc.ListUtxosResponse\x12\\\n" +
@@ -4281,7 +4403,7 @@ func file_agentwallet_proto_rawDescGZIP() []byte {
 	return file_agentwallet_proto_rawDescData
 }
 
-var file_agentwallet_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_agentwallet_proto_msgTypes = make([]protoimpl.MessageInfo, 48)
 var file_agentwallet_proto_goTypes = []any{
 	(*RequestMeta)(nil),                // 0: agentwalletrpc.RequestMeta
 	(*ResponseMeta)(nil),               // 1: agentwalletrpc.ResponseMeta
@@ -4330,6 +4452,7 @@ var file_agentwallet_proto_goTypes = []any{
 	(*GetOperationResponse)(nil),       // 44: agentwalletrpc.GetOperationResponse
 	(*ListOperationsRequest)(nil),      // 45: agentwalletrpc.ListOperationsRequest
 	(*ListOperationsResponse)(nil),     // 46: agentwalletrpc.ListOperationsResponse
+	(*RenewalFilter)(nil),              // 47: agentwalletrpc.RenewalFilter
 }
 var file_agentwallet_proto_depIdxs = []int32{
 	2,  // 0: agentwalletrpc.WalletState.signer_backend:type_name -> agentwalletrpc.SignerBackendInfo
@@ -4341,105 +4464,106 @@ var file_agentwallet_proto_depIdxs = []int32{
 	6,  // 6: agentwalletrpc.ListUtxosResponse.utxos:type_name -> agentwalletrpc.Utxo
 	0,  // 7: agentwalletrpc.GetExpiryRiskRequest.meta:type_name -> agentwalletrpc.RequestMeta
 	9,  // 8: agentwalletrpc.GetExpiryRiskRequest.policy:type_name -> agentwalletrpc.ExpiryPolicy
-	1,  // 9: agentwalletrpc.GetExpiryRiskResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	9,  // 10: agentwalletrpc.GetExpiryRiskResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
-	10, // 11: agentwalletrpc.GetExpiryRiskResponse.items:type_name -> agentwalletrpc.ExpiryRisk
-	9,  // 12: agentwalletrpc.PolicySnapshot.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
-	10, // 13: agentwalletrpc.PolicySnapshot.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
-	17, // 14: agentwalletrpc.DecisionLogEntry.policy_snapshot:type_name -> agentwalletrpc.PolicySnapshot
-	18, // 15: agentwalletrpc.DecisionLogEntry.signer_proof:type_name -> agentwalletrpc.SignerProof
-	13, // 16: agentwalletrpc.Operation.summary:type_name -> agentwalletrpc.TransactionSummary
-	10, // 17: agentwalletrpc.Operation.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
-	9,  // 18: agentwalletrpc.Operation.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
-	16, // 19: agentwalletrpc.Operation.history:type_name -> agentwalletrpc.OperationEvent
-	17, // 20: agentwalletrpc.Operation.latest_policy_snapshot:type_name -> agentwalletrpc.PolicySnapshot
-	18, // 21: agentwalletrpc.Operation.latest_signer_proof:type_name -> agentwalletrpc.SignerProof
-	19, // 22: agentwalletrpc.Operation.decision_log:type_name -> agentwalletrpc.DecisionLogEntry
-	0,  // 23: agentwalletrpc.PreviewRenewalRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	9,  // 24: agentwalletrpc.PreviewRenewalRequest.expiry_policy:type_name -> agentwalletrpc.ExpiryPolicy
-	1,  // 25: agentwalletrpc.PreviewRenewalResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	20, // 26: agentwalletrpc.PreviewRenewalResponse.operation:type_name -> agentwalletrpc.Operation
-	13, // 27: agentwalletrpc.PreviewRenewalResponse.summary:type_name -> agentwalletrpc.TransactionSummary
-	9,  // 28: agentwalletrpc.PreviewRenewalResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
-	10, // 29: agentwalletrpc.PreviewRenewalResponse.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
-	0,  // 30: agentwalletrpc.IssueCapabilityRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 31: agentwalletrpc.IssueCapabilityResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	14, // 32: agentwalletrpc.IssueCapabilityResponse.capability:type_name -> agentwalletrpc.Capability
-	0,  // 33: agentwalletrpc.RevokeCapabilityRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 34: agentwalletrpc.RevokeCapabilityResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	14, // 35: agentwalletrpc.RevokeCapabilityResponse.capability:type_name -> agentwalletrpc.Capability
-	0,  // 36: agentwalletrpc.OpenSignerSessionRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 37: agentwalletrpc.OpenSignerSessionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	15, // 38: agentwalletrpc.OpenSignerSessionResponse.session:type_name -> agentwalletrpc.SignerSession
-	0,  // 39: agentwalletrpc.GetSignerSessionRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 40: agentwalletrpc.GetSignerSessionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	15, // 41: agentwalletrpc.GetSignerSessionResponse.session:type_name -> agentwalletrpc.SignerSession
-	0,  // 42: agentwalletrpc.CloseSignerSessionRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 43: agentwalletrpc.CloseSignerSessionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	15, // 44: agentwalletrpc.CloseSignerSessionResponse.session:type_name -> agentwalletrpc.SignerSession
-	0,  // 45: agentwalletrpc.SignPsbtRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 46: agentwalletrpc.SignPsbtResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	20, // 47: agentwalletrpc.SignPsbtResponse.operation:type_name -> agentwalletrpc.Operation
-	13, // 48: agentwalletrpc.SignPsbtResponse.summary:type_name -> agentwalletrpc.TransactionSummary
-	0,  // 49: agentwalletrpc.PublishTransactionRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 50: agentwalletrpc.PublishTransactionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	20, // 51: agentwalletrpc.PublishTransactionResponse.operation:type_name -> agentwalletrpc.Operation
-	13, // 52: agentwalletrpc.PublishTransactionResponse.summary:type_name -> agentwalletrpc.TransactionSummary
-	9,  // 53: agentwalletrpc.PublishTransactionResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
-	10, // 54: agentwalletrpc.PublishTransactionResponse.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
-	0,  // 55: agentwalletrpc.SubmitRenewalRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 56: agentwalletrpc.SubmitRenewalResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	20, // 57: agentwalletrpc.SubmitRenewalResponse.operation:type_name -> agentwalletrpc.Operation
-	13, // 58: agentwalletrpc.SubmitRenewalResponse.summary:type_name -> agentwalletrpc.TransactionSummary
-	9,  // 59: agentwalletrpc.SubmitRenewalResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
-	10, // 60: agentwalletrpc.SubmitRenewalResponse.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
-	0,  // 61: agentwalletrpc.ReserveUtxosRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 62: agentwalletrpc.ReserveUtxosResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	0,  // 63: agentwalletrpc.ReleaseReservationRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 64: agentwalletrpc.ReleaseReservationResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	0,  // 65: agentwalletrpc.GetOperationRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 66: agentwalletrpc.GetOperationResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	20, // 67: agentwalletrpc.GetOperationResponse.operation:type_name -> agentwalletrpc.Operation
-	0,  // 68: agentwalletrpc.ListOperationsRequest.meta:type_name -> agentwalletrpc.RequestMeta
-	1,  // 69: agentwalletrpc.ListOperationsResponse.meta:type_name -> agentwalletrpc.ResponseMeta
-	20, // 70: agentwalletrpc.ListOperationsResponse.operations:type_name -> agentwalletrpc.Operation
-	4,  // 71: agentwalletrpc.AgentWalletService.GetWalletState:input_type -> agentwalletrpc.GetWalletStateRequest
-	7,  // 72: agentwalletrpc.AgentWalletService.ListUtxos:input_type -> agentwalletrpc.ListUtxosRequest
-	11, // 73: agentwalletrpc.AgentWalletService.GetExpiryRisk:input_type -> agentwalletrpc.GetExpiryRiskRequest
-	23, // 74: agentwalletrpc.AgentWalletService.IssueCapability:input_type -> agentwalletrpc.IssueCapabilityRequest
-	25, // 75: agentwalletrpc.AgentWalletService.RevokeCapability:input_type -> agentwalletrpc.RevokeCapabilityRequest
-	27, // 76: agentwalletrpc.AgentWalletService.OpenSignerSession:input_type -> agentwalletrpc.OpenSignerSessionRequest
-	29, // 77: agentwalletrpc.AgentWalletService.GetSignerSession:input_type -> agentwalletrpc.GetSignerSessionRequest
-	31, // 78: agentwalletrpc.AgentWalletService.CloseSignerSession:input_type -> agentwalletrpc.CloseSignerSessionRequest
-	21, // 79: agentwalletrpc.AgentWalletService.PreviewRenewal:input_type -> agentwalletrpc.PreviewRenewalRequest
-	33, // 80: agentwalletrpc.AgentWalletService.SignPsbt:input_type -> agentwalletrpc.SignPsbtRequest
-	35, // 81: agentwalletrpc.AgentWalletService.PublishTransaction:input_type -> agentwalletrpc.PublishTransactionRequest
-	37, // 82: agentwalletrpc.AgentWalletService.SubmitRenewal:input_type -> agentwalletrpc.SubmitRenewalRequest
-	39, // 83: agentwalletrpc.AgentWalletService.ReserveUtxos:input_type -> agentwalletrpc.ReserveUtxosRequest
-	41, // 84: agentwalletrpc.AgentWalletService.ReleaseReservation:input_type -> agentwalletrpc.ReleaseReservationRequest
-	43, // 85: agentwalletrpc.AgentWalletService.GetOperation:input_type -> agentwalletrpc.GetOperationRequest
-	45, // 86: agentwalletrpc.AgentWalletService.ListOperations:input_type -> agentwalletrpc.ListOperationsRequest
-	5,  // 87: agentwalletrpc.AgentWalletService.GetWalletState:output_type -> agentwalletrpc.GetWalletStateResponse
-	8,  // 88: agentwalletrpc.AgentWalletService.ListUtxos:output_type -> agentwalletrpc.ListUtxosResponse
-	12, // 89: agentwalletrpc.AgentWalletService.GetExpiryRisk:output_type -> agentwalletrpc.GetExpiryRiskResponse
-	24, // 90: agentwalletrpc.AgentWalletService.IssueCapability:output_type -> agentwalletrpc.IssueCapabilityResponse
-	26, // 91: agentwalletrpc.AgentWalletService.RevokeCapability:output_type -> agentwalletrpc.RevokeCapabilityResponse
-	28, // 92: agentwalletrpc.AgentWalletService.OpenSignerSession:output_type -> agentwalletrpc.OpenSignerSessionResponse
-	30, // 93: agentwalletrpc.AgentWalletService.GetSignerSession:output_type -> agentwalletrpc.GetSignerSessionResponse
-	32, // 94: agentwalletrpc.AgentWalletService.CloseSignerSession:output_type -> agentwalletrpc.CloseSignerSessionResponse
-	22, // 95: agentwalletrpc.AgentWalletService.PreviewRenewal:output_type -> agentwalletrpc.PreviewRenewalResponse
-	34, // 96: agentwalletrpc.AgentWalletService.SignPsbt:output_type -> agentwalletrpc.SignPsbtResponse
-	36, // 97: agentwalletrpc.AgentWalletService.PublishTransaction:output_type -> agentwalletrpc.PublishTransactionResponse
-	38, // 98: agentwalletrpc.AgentWalletService.SubmitRenewal:output_type -> agentwalletrpc.SubmitRenewalResponse
-	40, // 99: agentwalletrpc.AgentWalletService.ReserveUtxos:output_type -> agentwalletrpc.ReserveUtxosResponse
-	42, // 100: agentwalletrpc.AgentWalletService.ReleaseReservation:output_type -> agentwalletrpc.ReleaseReservationResponse
-	44, // 101: agentwalletrpc.AgentWalletService.GetOperation:output_type -> agentwalletrpc.GetOperationResponse
-	46, // 102: agentwalletrpc.AgentWalletService.ListOperations:output_type -> agentwalletrpc.ListOperationsResponse
-	87, // [87:103] is the sub-list for method output_type
-	71, // [71:87] is the sub-list for method input_type
-	71, // [71:71] is the sub-list for extension type_name
-	71, // [71:71] is the sub-list for extension extendee
-	0,  // [0:71] is the sub-list for field type_name
+	47, // 9: agentwalletrpc.GetExpiryRiskRequest.renewal_filter:type_name -> agentwalletrpc.RenewalFilter
+	1,  // 10: agentwalletrpc.GetExpiryRiskResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	9,  // 11: agentwalletrpc.GetExpiryRiskResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
+	10, // 12: agentwalletrpc.GetExpiryRiskResponse.items:type_name -> agentwalletrpc.ExpiryRisk
+	9,  // 13: agentwalletrpc.PolicySnapshot.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
+	10, // 14: agentwalletrpc.PolicySnapshot.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
+	17, // 15: agentwalletrpc.DecisionLogEntry.policy_snapshot:type_name -> agentwalletrpc.PolicySnapshot
+	18, // 16: agentwalletrpc.DecisionLogEntry.signer_proof:type_name -> agentwalletrpc.SignerProof
+	13, // 17: agentwalletrpc.Operation.summary:type_name -> agentwalletrpc.TransactionSummary
+	10, // 18: agentwalletrpc.Operation.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
+	9,  // 19: agentwalletrpc.Operation.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
+	16, // 20: agentwalletrpc.Operation.history:type_name -> agentwalletrpc.OperationEvent
+	17, // 21: agentwalletrpc.Operation.latest_policy_snapshot:type_name -> agentwalletrpc.PolicySnapshot
+	18, // 22: agentwalletrpc.Operation.latest_signer_proof:type_name -> agentwalletrpc.SignerProof
+	19, // 23: agentwalletrpc.Operation.decision_log:type_name -> agentwalletrpc.DecisionLogEntry
+	0,  // 24: agentwalletrpc.PreviewRenewalRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	9,  // 25: agentwalletrpc.PreviewRenewalRequest.expiry_policy:type_name -> agentwalletrpc.ExpiryPolicy
+	1,  // 26: agentwalletrpc.PreviewRenewalResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	20, // 27: agentwalletrpc.PreviewRenewalResponse.operation:type_name -> agentwalletrpc.Operation
+	13, // 28: agentwalletrpc.PreviewRenewalResponse.summary:type_name -> agentwalletrpc.TransactionSummary
+	9,  // 29: agentwalletrpc.PreviewRenewalResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
+	10, // 30: agentwalletrpc.PreviewRenewalResponse.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
+	0,  // 31: agentwalletrpc.IssueCapabilityRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 32: agentwalletrpc.IssueCapabilityResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	14, // 33: agentwalletrpc.IssueCapabilityResponse.capability:type_name -> agentwalletrpc.Capability
+	0,  // 34: agentwalletrpc.RevokeCapabilityRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 35: agentwalletrpc.RevokeCapabilityResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	14, // 36: agentwalletrpc.RevokeCapabilityResponse.capability:type_name -> agentwalletrpc.Capability
+	0,  // 37: agentwalletrpc.OpenSignerSessionRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 38: agentwalletrpc.OpenSignerSessionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	15, // 39: agentwalletrpc.OpenSignerSessionResponse.session:type_name -> agentwalletrpc.SignerSession
+	0,  // 40: agentwalletrpc.GetSignerSessionRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 41: agentwalletrpc.GetSignerSessionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	15, // 42: agentwalletrpc.GetSignerSessionResponse.session:type_name -> agentwalletrpc.SignerSession
+	0,  // 43: agentwalletrpc.CloseSignerSessionRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 44: agentwalletrpc.CloseSignerSessionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	15, // 45: agentwalletrpc.CloseSignerSessionResponse.session:type_name -> agentwalletrpc.SignerSession
+	0,  // 46: agentwalletrpc.SignPsbtRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 47: agentwalletrpc.SignPsbtResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	20, // 48: agentwalletrpc.SignPsbtResponse.operation:type_name -> agentwalletrpc.Operation
+	13, // 49: agentwalletrpc.SignPsbtResponse.summary:type_name -> agentwalletrpc.TransactionSummary
+	0,  // 50: agentwalletrpc.PublishTransactionRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 51: agentwalletrpc.PublishTransactionResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	20, // 52: agentwalletrpc.PublishTransactionResponse.operation:type_name -> agentwalletrpc.Operation
+	13, // 53: agentwalletrpc.PublishTransactionResponse.summary:type_name -> agentwalletrpc.TransactionSummary
+	9,  // 54: agentwalletrpc.PublishTransactionResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
+	10, // 55: agentwalletrpc.PublishTransactionResponse.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
+	0,  // 56: agentwalletrpc.SubmitRenewalRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 57: agentwalletrpc.SubmitRenewalResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	20, // 58: agentwalletrpc.SubmitRenewalResponse.operation:type_name -> agentwalletrpc.Operation
+	13, // 59: agentwalletrpc.SubmitRenewalResponse.summary:type_name -> agentwalletrpc.TransactionSummary
+	9,  // 60: agentwalletrpc.SubmitRenewalResponse.effective_policy:type_name -> agentwalletrpc.ExpiryPolicy
+	10, // 61: agentwalletrpc.SubmitRenewalResponse.expiry_risks:type_name -> agentwalletrpc.ExpiryRisk
+	0,  // 62: agentwalletrpc.ReserveUtxosRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 63: agentwalletrpc.ReserveUtxosResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	0,  // 64: agentwalletrpc.ReleaseReservationRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 65: agentwalletrpc.ReleaseReservationResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	0,  // 66: agentwalletrpc.GetOperationRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 67: agentwalletrpc.GetOperationResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	20, // 68: agentwalletrpc.GetOperationResponse.operation:type_name -> agentwalletrpc.Operation
+	0,  // 69: agentwalletrpc.ListOperationsRequest.meta:type_name -> agentwalletrpc.RequestMeta
+	1,  // 70: agentwalletrpc.ListOperationsResponse.meta:type_name -> agentwalletrpc.ResponseMeta
+	20, // 71: agentwalletrpc.ListOperationsResponse.operations:type_name -> agentwalletrpc.Operation
+	4,  // 72: agentwalletrpc.AgentWalletService.GetWalletState:input_type -> agentwalletrpc.GetWalletStateRequest
+	7,  // 73: agentwalletrpc.AgentWalletService.ListUtxos:input_type -> agentwalletrpc.ListUtxosRequest
+	11, // 74: agentwalletrpc.AgentWalletService.GetExpiryRisk:input_type -> agentwalletrpc.GetExpiryRiskRequest
+	23, // 75: agentwalletrpc.AgentWalletService.IssueCapability:input_type -> agentwalletrpc.IssueCapabilityRequest
+	25, // 76: agentwalletrpc.AgentWalletService.RevokeCapability:input_type -> agentwalletrpc.RevokeCapabilityRequest
+	27, // 77: agentwalletrpc.AgentWalletService.OpenSignerSession:input_type -> agentwalletrpc.OpenSignerSessionRequest
+	29, // 78: agentwalletrpc.AgentWalletService.GetSignerSession:input_type -> agentwalletrpc.GetSignerSessionRequest
+	31, // 79: agentwalletrpc.AgentWalletService.CloseSignerSession:input_type -> agentwalletrpc.CloseSignerSessionRequest
+	21, // 80: agentwalletrpc.AgentWalletService.PreviewRenewal:input_type -> agentwalletrpc.PreviewRenewalRequest
+	33, // 81: agentwalletrpc.AgentWalletService.SignPsbt:input_type -> agentwalletrpc.SignPsbtRequest
+	35, // 82: agentwalletrpc.AgentWalletService.PublishTransaction:input_type -> agentwalletrpc.PublishTransactionRequest
+	37, // 83: agentwalletrpc.AgentWalletService.SubmitRenewal:input_type -> agentwalletrpc.SubmitRenewalRequest
+	39, // 84: agentwalletrpc.AgentWalletService.ReserveUtxos:input_type -> agentwalletrpc.ReserveUtxosRequest
+	41, // 85: agentwalletrpc.AgentWalletService.ReleaseReservation:input_type -> agentwalletrpc.ReleaseReservationRequest
+	43, // 86: agentwalletrpc.AgentWalletService.GetOperation:input_type -> agentwalletrpc.GetOperationRequest
+	45, // 87: agentwalletrpc.AgentWalletService.ListOperations:input_type -> agentwalletrpc.ListOperationsRequest
+	5,  // 88: agentwalletrpc.AgentWalletService.GetWalletState:output_type -> agentwalletrpc.GetWalletStateResponse
+	8,  // 89: agentwalletrpc.AgentWalletService.ListUtxos:output_type -> agentwalletrpc.ListUtxosResponse
+	12, // 90: agentwalletrpc.AgentWalletService.GetExpiryRisk:output_type -> agentwalletrpc.GetExpiryRiskResponse
+	24, // 91: agentwalletrpc.AgentWalletService.IssueCapability:output_type -> agentwalletrpc.IssueCapabilityResponse
+	26, // 92: agentwalletrpc.AgentWalletService.RevokeCapability:output_type -> agentwalletrpc.RevokeCapabilityResponse
+	28, // 93: agentwalletrpc.AgentWalletService.OpenSignerSession:output_type -> agentwalletrpc.OpenSignerSessionResponse
+	30, // 94: agentwalletrpc.AgentWalletService.GetSignerSession:output_type -> agentwalletrpc.GetSignerSessionResponse
+	32, // 95: agentwalletrpc.AgentWalletService.CloseSignerSession:output_type -> agentwalletrpc.CloseSignerSessionResponse
+	22, // 96: agentwalletrpc.AgentWalletService.PreviewRenewal:output_type -> agentwalletrpc.PreviewRenewalResponse
+	34, // 97: agentwalletrpc.AgentWalletService.SignPsbt:output_type -> agentwalletrpc.SignPsbtResponse
+	36, // 98: agentwalletrpc.AgentWalletService.PublishTransaction:output_type -> agentwalletrpc.PublishTransactionResponse
+	38, // 99: agentwalletrpc.AgentWalletService.SubmitRenewal:output_type -> agentwalletrpc.SubmitRenewalResponse
+	40, // 100: agentwalletrpc.AgentWalletService.ReserveUtxos:output_type -> agentwalletrpc.ReserveUtxosResponse
+	42, // 101: agentwalletrpc.AgentWalletService.ReleaseReservation:output_type -> agentwalletrpc.ReleaseReservationResponse
+	44, // 102: agentwalletrpc.AgentWalletService.GetOperation:output_type -> agentwalletrpc.GetOperationResponse
+	46, // 103: agentwalletrpc.AgentWalletService.ListOperations:output_type -> agentwalletrpc.ListOperationsResponse
+	88, // [88:104] is the sub-list for method output_type
+	72, // [72:88] is the sub-list for method input_type
+	72, // [72:72] is the sub-list for extension type_name
+	72, // [72:72] is the sub-list for extension extendee
+	0,  // [0:72] is the sub-list for field type_name
 }
 
 func init() { file_agentwallet_proto_init() }
@@ -4454,7 +4578,7 @@ func file_agentwallet_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agentwallet_proto_rawDesc), len(file_agentwallet_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   47,
+			NumMessages:   48,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -120,6 +120,8 @@ message GetExpiryRiskRequest {
     uint32 limit = 6;
     int32 before_height = 7;
     ExpiryPolicy policy = 8;
+    // Optional. Apply to confirmed outputs before the result limit.
+    RenewalFilter renewal_filter = 9;
 }
 
 message GetExpiryRiskResponse {
@@ -127,6 +129,8 @@ message GetExpiryRiskResponse {
     int32 tip_height = 2;
     ExpiryPolicy effective_policy = 3;
     repeated ExpiryRisk items = 4;
+    bool renewal_filter_applied = 5;
+    bool truncated = 6;
 }
 
 message TransactionSummary {
@@ -438,4 +442,14 @@ message ListOperationsRequest {
 message ListOperationsResponse {
     ResponseMeta meta = 1;
     repeated Operation operations = 2;
+}
+
+// Eligibility for displaying renewal candidates. Never authorizes a spend.
+message RenewalFilter {
+    bool include_expired = 1;
+    bool include_near_expiry = 2;
+    int32 near_expiry_blocks = 3;
+    bool use_window = 4;
+    int32 window_start = 5;
+    int32 window_end = 6;
 }

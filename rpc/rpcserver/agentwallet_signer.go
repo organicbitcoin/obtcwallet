@@ -74,14 +74,15 @@ func (b *localAgentSignerBackend) OpenSession(sessionID string,
 			"passphrase must not be empty")
 	}
 
+	// Hold the single local slot through unlock and timer registration.
+	// A second opener must not replace the first session's lock channel.
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.activeSessionID != "" {
-		b.mu.Unlock()
 		return status.Errorf(codes.FailedPrecondition,
 			"local signer backend already has an active session %s",
 			b.activeSessionID)
 	}
-	b.mu.Unlock()
 
 	lockChan := make(chan time.Time, 1)
 	if err := b.wallet.Unlock(passphrase, lockChan); err != nil {
@@ -98,10 +99,8 @@ func (b *localAgentSignerBackend) OpenSession(sessionID string,
 		}
 	})
 
-	b.mu.Lock()
 	b.controls[sessionID] = control
 	b.activeSessionID = sessionID
-	b.mu.Unlock()
 
 	return nil
 }

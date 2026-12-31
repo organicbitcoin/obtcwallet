@@ -32,7 +32,7 @@ Options:
   --goarch=<name>
   --commit <sha>         wallet commit recorded in MANIFEST.md (default: git HEAD)
   --commit=<sha>
-  --obtcd-src <dir>      sibling obtcd checkout used by go.mod replace (default: ../obtcd)
+  --obtcd-src <dir>      verify the checkout selected by Go (default: ../obtcd)
   --obtcd-src=<dir>
   --dry-run              print build plan without creating artifacts
   -h, --help             show this help
@@ -122,9 +122,35 @@ if [[ -z "${COMMIT}" ]]; then
     COMMIT="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
 fi
 
-OBTCD_COMMIT="not_available"
-if [[ -d "${OBTCD_SRC}/.git" ]]; then
-    OBTCD_COMMIT="$(git -C "${OBTCD_SRC}" rev-parse HEAD)"
+# Verify the caller's expected checkout against the module selected for
+# this build target. Accept aliases of the same physical directory.
+if [[ ! -d "${OBTCD_SRC}" ]]; then
+    echo "[ERROR] --obtcd-src directory does not exist: ${OBTCD_SRC}" >&2
+    exit 1
+fi
+OBTCD_SRC="$(CDPATH= cd -- "${OBTCD_SRC}" && pwd -P)"
+OBTCD_MODULE_DIR="$(
+    cd "${REPO_ROOT}"
+    env GOOS="${GOOS_VALUE}" GOARCH="${GOARCH_VALUE}" CGO_ENABLED="${CGO_ENABLED_VALUE}" \
+        go list -m -f '{{.Dir}}' github.com/btcsuite/btcd
+)"
+if [[ -z "${OBTCD_MODULE_DIR}" || ! "${OBTCD_SRC}" -ef "${OBTCD_MODULE_DIR}" ]]; then
+    echo "[ERROR] --obtcd-src does not match the module selected by Go: ${OBTCD_SRC} (Go: ${OBTCD_MODULE_DIR})" >&2
+    exit 1
+fi
+
+# A linked Git worktree has a .git file. Ask Git directly and reject a
+# directory that would accidentally inherit an enclosing repository's SHA.
+if ! checkout_root="$(git -C "${OBTCD_SRC}" rev-parse --show-toplevel)" ||
+    [[ ! "${OBTCD_SRC}" -ef "${checkout_root}" ]]; then
+    echo "[ERROR] --obtcd-src must be the root of an obtcd Git checkout" >&2
+    exit 1
+fi
+OBTCD_COMMIT="$(git -C "${OBTCD_SRC}" rev-parse --verify 'HEAD^{commit}')"
+OBTCD_STATUS="$(git -C "${OBTCD_SRC}" status --porcelain --untracked-files=normal)"
+OBTCD_STATE=clean
+if [[ -n "${OBTCD_STATUS}" ]]; then
+    OBTCD_STATE=modified
 fi
 
 SHORT_COMMIT="${COMMIT:0:12}"
@@ -148,6 +174,7 @@ print_plan() {
   wallet commit: ${COMMIT}
   obtcd src: ${OBTCD_SRC}
   obtcd commit: ${OBTCD_COMMIT}
+  obtcd worktree: ${OBTCD_STATE}
   target: ${GOOS_VALUE}/${GOARCH_VALUE}
   cgo: ${CGO_ENABLED_VALUE}
   output: ${ARTIFACT_DIR}
@@ -168,6 +195,7 @@ write_manifest() {
         echo "| Wallet commit | \`${COMMIT}\` |"
         echo "| obtcd replace source | sibling checkout used by \`go.mod\` replace |"
         echo "| obtcd commit | \`${OBTCD_COMMIT}\` |"
+        echo "| obtcd worktree | \`${OBTCD_STATE}\` |"
         echo "| Generated UTC | \`${generated_at}\` |"
         echo "| Target | \`${GOOS_VALUE}/${GOARCH_VALUE}\` |"
         echo "| Go version | \`$(go version)\` |"

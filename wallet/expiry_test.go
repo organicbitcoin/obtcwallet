@@ -213,3 +213,17 @@ func TestIsExpiredForSpendingUsesNextBlockHeight(t *testing.T) {
 		t.Fatalf("non-OBTC networks must ignore expiry spendability")
 	}
 }
+
+func TestEffectiveExpiryAfterActivationAndHeightRange(t *testing.T) {
+	p, _ := ResolveExpiryPolicy(&chaincfg.ObtcMainNetParams)
+	info, err := p.ExpiryInfo(700000, 1002016, 10000)
+	if err != nil || info.NominalExpiryHeight != 1062880 || info.ExpiryHeight != info.NominalExpiryHeight || !info.RenewableInNextBlock {
+		t.Fatalf("later nominal expiry: %+v %v", info, err)
+	}
+	if _, err := CalculateExpiryHeight(2147483647, 1); err == nil {
+		t.Fatal("expected unrepresentable expiry height error")
+	}
+	if IsExpiredForSpending(&chaincfg.ObtcMainNetParams, 2147483646, 2147483646) {
+		t.Fatal("an expiry beyond representable heights wrapped")
+	}
+}

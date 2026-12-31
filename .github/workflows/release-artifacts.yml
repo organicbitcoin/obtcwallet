@@ -14,24 +14,46 @@ jobs:
   artifact-smoke:
     name: Wallet artifact smoke
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: obtcwallet
     steps:
       - name: Checkout wallet
         uses: actions/checkout@v6
+        with:
+          path: obtcwallet
+          persist-credentials: false
 
       - name: Checkout sibling obtcd
-        run: git clone --depth 1 https://github.com/organicbitcoin/obtcd.git ../obtcd
+        uses: actions/checkout@v6
+        with:
+          repository: organicbitcoin/obtcd
+          ref: aa01c6644c10bedf5920b1d870180e53e78de91a
+          path: obtcd
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.24.6"
+          go-version-file: obtcwallet/go.mod
           cache: false
 
       - name: Shell syntax
         run: bash -n scripts/release/build_release_artifacts.sh
 
-      - name: Artifact build plan
-        run: scripts/release/build_release_artifacts.sh --dry-run --version mainnet-candidate-ci
+      - name: Verify dry run and reject an unrelated source directory
+        run: |
+          script=scripts/release/build_release_artifacts.sh
+          plan="$("$script" --dry-run --version mainnet-candidate-ci --out "$RUNNER_TEMP/plan")"
+          echo "$plan"
+          grep -Fx "  obtcd commit: $(git -C ../obtcd rev-parse HEAD)" <<< "$plan"
+          test ! -e "$RUNNER_TEMP/plan"
+          unrelated="$(mktemp -d)"
+          if output="$("$script" --dry-run --obtcd-src "$unrelated" 2>&1)"; then
+            echo "unexpected success with an unrelated --obtcd-src" >&2
+            exit 1
+          fi
+          grep -F -- "--obtcd-src does not match" <<< "$output"
 
       - name: Build artifacts
         run: |
@@ -45,5 +67,6 @@ jobs:
         run: |
           artifact_dir="$(find /tmp/obtcwallet-release -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)"
           test -n "${artifact_dir}"
+          grep -Fx "| obtcd commit | \`$(git -C ../obtcd rev-parse HEAD)\` |" "${artifact_dir}/MANIFEST.md"
           cd "${artifact_dir}"
           shasum -a 256 -c SHA256SUMS

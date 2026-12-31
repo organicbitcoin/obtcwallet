@@ -166,9 +166,12 @@ type Wallet struct {
 	chainParams *chaincfg.Params
 	wg          sync.WaitGroup
 
-	started bool
-	quit    chan struct{}
-	quitMu  sync.Mutex
+	// lifecycleMu serializes worker launch and shutdown. Workers may
+	// still read quitChan while Start waits for the old workers to exit.
+	lifecycleMu sync.Mutex
+	started     bool
+	quit        chan struct{}
+	quitMu      sync.Mutex
 
 	// syncRetryInterval is the amount of time to wait between re-tries on
 	// errors during initial sync.
@@ -176,35 +179,32 @@ type Wallet struct {
 
 	autoRenewMu             sync.Mutex
 	autoRenewCfg            AutoRenewRuntimeConfig
-	autoRenewConfigured     bool
+	autoRenewChanged        chan struct{} // Closed on reconfiguration, nil before first config.
 	autoRenewLoopRunning    bool
 	autoRenewNextAllowedRun time.Time
 }
 
 // Start starts the goroutines necessary to manage a wallet.
 func (w *Wallet) Start() {
-	w.quitMu.Lock()
-	select {
-	case <-w.quit:
-		// Restart the wallet goroutines after shutdown finishes.
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+
+	if w.ShuttingDown() {
 		w.WaitForShutdown()
+		w.quitMu.Lock()
 		w.quit = make(chan struct{})
-	default:
-		// Ignore when the wallet is still running.
-		if w.started {
-			w.quitMu.Unlock()
-			return
-		}
-		w.started = true
+		w.quitMu.Unlock()
+	} else if w.started {
+		return
 	}
-	w.quitMu.Unlock()
+	w.started = true
 
 	w.wg.Add(2)
 	go w.txCreator()
 	go w.walletLocker()
 
 	w.autoRenewMu.Lock()
-	if w.autoRenewConfigured && w.autoRenewCfg.Policy.Enabled {
+	if w.autoRenewChanged != nil && w.autoRenewCfg.Policy.Enabled {
 		w.startAutoRenewLoopLocked()
 	}
 	w.autoRenewMu.Unlock()
@@ -217,14 +217,11 @@ func (w *Wallet) Start() {
 // This method is unstable and will be removed when all syncing logic is moved
 // outside of the wallet package.
 func (w *Wallet) SynchronizeRPC(chainClient chain.Interface) {
-	w.quitMu.Lock()
-	select {
-	case <-w.quit:
-		w.quitMu.Unlock()
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	if w.ShuttingDown() {
 		return
-	default:
 	}
-	w.quitMu.Unlock()
 
 	// TODO: Ignoring the new client when one is already set breaks callers
 	// who are replacing the client, perhaps after a disconnect.
@@ -261,9 +258,7 @@ func (w *Wallet) SynchronizeRPC(chainClient chain.Interface) {
 // are unstable and will need to be moved when the syncing code is moved out of
 // the wallet.
 func (w *Wallet) requireChainClient() (chain.Interface, error) {
-	w.chainClientLock.Lock()
-	chainClient := w.chainClient
-	w.chainClientLock.Unlock()
+	chainClient := w.ChainClient()
 	if chainClient == nil {
 		return nil, errors.New("blockchain RPC is inactive")
 	}
@@ -292,23 +287,23 @@ func (w *Wallet) quitChan() <-chan struct{} {
 
 // Stop signals all wallet goroutines to shutdown.
 func (w *Wallet) Stop() {
-	<-w.endRecovery()
-
-	w.quitMu.Lock()
-	quit := w.quit
-	w.quitMu.Unlock()
-
-	select {
-	case <-quit:
-	default:
-		close(quit)
-		w.chainClientLock.Lock()
-		if w.chainClient != nil {
-			w.chainClient.Stop()
-			w.chainClient = nil
-		}
-		w.chainClientLock.Unlock()
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	if w.ShuttingDown() {
+		return
 	}
+
+	// Publish shutdown before checking for recovery. A sync worker
+	// registering after this point must see the closed quit channel.
+	w.started = false
+	close(w.quit)
+	<-w.endRecovery()
+	w.chainClientLock.Lock()
+	if w.chainClient != nil {
+		w.chainClient.Stop()
+		w.chainClient = nil
+	}
+	w.chainClientLock.Unlock()
 }
 
 // ShuttingDown returns whether the wallet is currently in the process of
@@ -339,10 +334,7 @@ func (w *Wallet) SynchronizingToNetwork() bool {
 	// future, when SPV is added, a separate check will also be needed, or
 	// SPV could always be enabled if RPC was not explicitly specified when
 	// creating the wallet.
-	w.chainClientSyncMtx.Lock()
-	syncing := w.chainClient != nil
-	w.chainClientSyncMtx.Unlock()
-	return syncing
+	return w.ChainClient() != nil
 }
 
 // ChainSynced returns whether the wallet has been attached to a chain server
@@ -524,8 +516,9 @@ func (w *Wallet) syncWithChain(birthdayStamp *waddrmgr.BlockStamp) error {
 			return nil
 		}
 
-		// Otherwise, we'll mark this as our new synced height.
-		err := w.Manager.SetSyncedTo(addrmgrNs, &rollbackStamp)
+		// Roll back the detached range before publishing a new sync tip.
+		// The common ancestor itself remains confirmed.
+		err := w.rollbackTransactions(txmgrNs, rollbackStamp.Height+1)
 		if err != nil {
 			return err
 		}
@@ -544,11 +537,7 @@ func (w *Wallet) syncWithChain(birthdayStamp *waddrmgr.BlockStamp) error {
 			}
 		}
 
-		// Finally, we'll roll back our transaction store to reflect the
-		// stale state. `Rollback` unconfirms transactions at and beyond
-		// the passed height, so add one to the new synced-to height to
-		// prevent unconfirming transactions in the synced-to block.
-		return w.TxStore.Rollback(txmgrNs, rollbackStamp.Height+1)
+		return w.Manager.SetSyncedTo(addrmgrNs, &rollbackStamp)
 	})
 	if err != nil {
 		return err
@@ -719,6 +708,11 @@ func (w *Wallet) recovery(chainClient chain.Interface,
 	syncer := &recoverySyncer{done: make(chan struct{})}
 	w.recovering.Store(syncer)
 	defer close(syncer.done)
+	// Pair registration with Stop's shutdown check. Either Stop sees
+	// this syncer, or we observe shutdown before touching the manager.
+	if w.ShuttingDown() {
+		return ErrWalletShuttingDown
+	}
 
 	// We'll initialize the recovery manager with a default batch size of
 	// 2000.
@@ -1371,7 +1365,11 @@ func (w *Wallet) CreateSimpleTx(coinSelectKeyScope *waddrmgr.KeyScope,
 		selectUtxos:           opts.selectUtxos,
 		allowUtxo:             opts.allowUtxo,
 	}
-	w.createTxRequests <- req
+	select {
+	case w.createTxRequests <- req:
+	case <-w.quitChan():
+		return nil, ErrWalletShuttingDown
+	}
 	resp := <-req.resp
 	return resp.tx, resp.err
 }
@@ -1425,8 +1423,8 @@ func (w *Wallet) walletLocker() {
 	var timeout <-chan time.Time
 	holdChan := make(heldUnlock)
 	quit := w.quitChan()
-out:
-	for {
+	stopping := false
+	for !stopping {
 		select {
 		case req := <-w.unlockRequests:
 			err := walletdb.View(w.db, func(tx walletdb.ReadTx) error {
@@ -1501,7 +1499,12 @@ out:
 			continue
 
 		case <-quit:
-			break out
+			// A reconnect starts a new locker without this timer. End
+			// temporary unlocks here, including local signer sessions.
+			stopping = true
+			if timeout == nil {
+				continue
+			}
 
 		case <-w.lockRequests:
 		case <-timeout:
@@ -1532,22 +1535,35 @@ out:
 // unlock.
 func (w *Wallet) Unlock(passphrase []byte, lock <-chan time.Time) error {
 	err := make(chan error, 1)
-	w.unlockRequests <- unlockRequest{
+	select {
+	case w.unlockRequests <- unlockRequest{
 		passphrase: passphrase,
 		lockAfter:  lock,
 		err:        err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
 
 // Lock locks the wallet's address manager.
 func (w *Wallet) Lock() {
-	w.lockRequests <- struct{}{}
+	select {
+	case w.lockRequests <- struct{}{}:
+	case <-w.quitChan():
+	}
 }
 
 // Locked returns whether the account manager for a wallet is locked.
 func (w *Wallet) Locked() bool {
-	return <-w.lockState
+	select {
+	case locked := <-w.lockState:
+		return locked
+	case <-w.quitChan():
+		// Treat an unavailable locker as locked for signing decisions.
+		return true
+	}
 }
 
 // holdUnlock prevents the wallet from being locked.  The heldUnlock object
@@ -1558,7 +1574,11 @@ func (w *Wallet) Locked() bool {
 // handling the locking mechanism.
 func (w *Wallet) holdUnlock() (heldUnlock, error) {
 	req := make(chan heldUnlock)
-	w.holdUnlockRequests <- req
+	select {
+	case w.holdUnlockRequests <- req:
+	case <-w.quitChan():
+		return nil, ErrWalletShuttingDown
+	}
 	hl, ok := <-req
 	if !ok {
 		// TODO(davec): This should be defined and exported from
@@ -1584,11 +1604,15 @@ func (c heldUnlock) release() {
 // before the password change.
 func (w *Wallet) ChangePrivatePassphrase(old, new []byte) error {
 	err := make(chan error, 1)
-	w.changePassphrase <- changePassphraseRequest{
+	select {
+	case w.changePassphrase <- changePassphraseRequest{
 		old:     old,
 		new:     new,
 		private: true,
 		err:     err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
@@ -1596,11 +1620,15 @@ func (w *Wallet) ChangePrivatePassphrase(old, new []byte) error {
 // ChangePublicPassphrase modifies the public passphrase of the wallet.
 func (w *Wallet) ChangePublicPassphrase(old, new []byte) error {
 	err := make(chan error, 1)
-	w.changePassphrase <- changePassphraseRequest{
+	select {
+	case w.changePassphrase <- changePassphraseRequest{
 		old:     old,
 		new:     new,
 		private: false,
 		err:     err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
@@ -1611,12 +1639,16 @@ func (w *Wallet) ChangePassphrases(publicOld, publicNew, privateOld,
 	privateNew []byte) error {
 
 	err := make(chan error, 1)
-	w.changePassphrases <- changePassphrasesRequest{
+	select {
+	case w.changePassphrases <- changePassphrasesRequest{
 		publicOld:  publicOld,
 		publicNew:  publicNew,
 		privateOld: privateOld,
 		privateNew: privateNew,
 		err:        err,
+	}:
+	case <-w.quitChan():
+		return ErrWalletShuttingDown
 	}
 	return <-err
 }
@@ -1639,6 +1671,7 @@ func (w *Wallet) AccountAddresses(account uint32) (addrs []btcutil.Address, err 
 func (w *Wallet) AccountManagedAddresses(scope waddrmgr.KeyScope,
 	accountNum uint32) ([]waddrmgr.ManagedAddress, error) {
 
+	scope = w.keyScopeForChain(scope)
 	scopedMgr, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return nil, err
@@ -1707,12 +1740,13 @@ func (w *Wallet) CalculateBalance(confirms int32) (btcutil.Amount, error) {
 	return balance, err
 }
 
-// Balances records total, spendable (by policy), and immature coinbase
-// reward balance amounts.
+// Balances records total, spendable (by policy), unmined and immature
+// coinbase amounts. These categories may overlap when minconf is zero.
 type Balances struct {
 	Total          btcutil.Amount
 	Spendable      btcutil.Amount
 	ImmatureReward btcutil.Amount
+	Unconfirmed    btcutil.Amount
 }
 
 // CalculateAccountBalances sums the amounts of all unspent transaction
@@ -1749,6 +1783,9 @@ func (w *Wallet) CalculateAccountBalances(account uint32, confirms int32) (Balan
 			}
 
 			bals.Total += output.Amount
+			if output.Height == -1 {
+				bals.Unconfirmed += output.Amount
+			}
 			if IsExpiredForSpending(w.chainParams, output.Height, syncBlock.Height) {
 				continue
 			}
@@ -1780,10 +1817,33 @@ func (w *Wallet) CurrentAddress(account uint32, scope waddrmgr.KeyScope) (btcuti
 		return nil, err
 	}
 
-	manager, err := w.Manager.FetchScopedKeyManager(scope)
-	if err != nil {
-		return nil, err
+	return w.receiveAddress(account, scope, chainClient, false)
+}
+
+// OfflineReceiveAddress obtains a receiving address before a backend has
+// been attached. The next synchronization includes it in the watch set.
+// With fresh set, allocate a new address even if the last one is unused.
+// Connected callers must use CurrentAddress or NewAddress to notify the node.
+func (w *Wallet) OfflineReceiveAddress(account uint32, scope waddrmgr.KeyScope,
+	fresh bool) (btcutil.Address, error) {
+
+	// Serialize with SynchronizeRPC so the initial rescan cannot miss a
+	// newly reserved address.
+	w.lifecycleMu.Lock()
+	defer w.lifecycleMu.Unlock()
+	if w.ShuttingDown() {
+		return nil, ErrWalletShuttingDown
 	}
+	if w.ChainClient() != nil {
+		return nil, errors.New("wallet already has a chain backend")
+	}
+	return w.receiveAddress(account, scope, nil, fresh)
+}
+
+func (w *Wallet) receiveAddress(account uint32, scope waddrmgr.KeyScope,
+	chainClient chain.Interface, fresh bool) (btcutil.Address, error) {
+
+	scope = w.keyScopeForChain(scope)
 
 	// The address manager uses OnCommit on the walletdb tx to update the
 	// in-memory state of the account state. But because the commit happens
@@ -1798,42 +1858,40 @@ func (w *Wallet) CurrentAddress(account uint32, scope waddrmgr.KeyScope) (btcuti
 		addr  btcutil.Address
 		props *waddrmgr.AccountProperties
 	)
-	err = walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
+	err := walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
 		addrmgrNs := tx.ReadWriteBucket(waddrmgrNamespaceKey)
-		maddr, err := manager.LastExternalAddress(addrmgrNs, account)
-		if err != nil {
-			// If no address exists yet, create the first external
-			// address.
-			if waddrmgr.IsError(err, waddrmgr.ErrAddressNotFound) {
-				addr, props, err = w.newAddress(
-					addrmgrNs, account, scope,
-				)
+		if !fresh {
+			manager, err := w.Manager.FetchScopedKeyManager(scope)
+			if err != nil {
+				return err
 			}
-			return err
+			last, err := manager.LastExternalAddress(addrmgrNs, account)
+			switch {
+			case waddrmgr.IsError(err, waddrmgr.ErrAddressNotFound):
+				// Derive the first external address below.
+			case err != nil:
+				return err
+			case !last.Used(addrmgrNs):
+				addr = last.Address()
+				return nil
+			}
 		}
 
-		// Get next chained address if the last one has already been
-		// used.
-		if maddr.Used(addrmgrNs) {
-			addr, props, err = w.newAddress(
-				addrmgrNs, account, scope,
-			)
-			return err
-		}
-
-		addr = maddr.Address()
-		return nil
+		var err error
+		addr, props, err = w.newAddress(addrmgrNs, account, scope)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// If the props have been initially, then we had to create a new address
-	// to satisfy the query. Notify the rpc server about the new address.
+	// If we created an address, notify the backend and local subscribers.
 	if props != nil {
-		err = chainClient.NotifyReceived([]btcutil.Address{addr})
-		if err != nil {
-			return nil, err
+		if chainClient != nil {
+			err = chainClient.NotifyReceived([]btcutil.Address{addr})
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		w.NtfnServer.notifyAccountProperties(props)
@@ -1976,6 +2034,7 @@ func (w *Wallet) AddressInfo(a btcutil.Address) (waddrmgr.ManagedAddress, error)
 // AccountNumber returns the account number for an account name under a
 // particular key scope.
 func (w *Wallet) AccountNumber(scope waddrmgr.KeyScope, accountName string) (uint32, error) {
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return 0, err
@@ -1993,6 +2052,7 @@ func (w *Wallet) AccountNumber(scope waddrmgr.KeyScope, accountName string) (uin
 
 // AccountName returns the name of an account.
 func (w *Wallet) AccountName(scope waddrmgr.KeyScope, accountNumber uint32) (string, error) {
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return "", err
@@ -2012,6 +2072,7 @@ func (w *Wallet) AccountName(scope waddrmgr.KeyScope, accountNumber uint32) (str
 // indexes and name. It first fetches the desynced information from the address
 // manager, then updates the indexes based on the address pools.
 func (w *Wallet) AccountProperties(scope waddrmgr.KeyScope, acct uint32) (*waddrmgr.AccountProperties, error) {
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return nil, err
@@ -2033,6 +2094,7 @@ func (w *Wallet) AccountProperties(scope waddrmgr.KeyScope, acct uint32) (*waddr
 func (w *Wallet) AccountPropertiesByName(scope waddrmgr.KeyScope,
 	name string) (*waddrmgr.AccountProperties, error) {
 
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return nil, err
@@ -2069,6 +2131,7 @@ func (w *Wallet) LookupAccount(name string) (waddrmgr.KeyScope, uint32, error) {
 
 // RenameAccount sets the name for an account number to newName.
 func (w *Wallet) RenameAccount(scope waddrmgr.KeyScope, account uint32, newName string) error {
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return err
@@ -2096,6 +2159,7 @@ func (w *Wallet) RenameAccount(scope waddrmgr.KeyScope, account uint32, newName 
 // accounts have no transaction history (this is a deviation from the BIP0044
 // spec, which allows no unused account gaps).
 func (w *Wallet) NextAccount(scope waddrmgr.KeyScope, name string) (uint32, error) {
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return 0, err
@@ -2203,14 +2267,18 @@ func listTransactions(tx walletdb.ReadTx, details *wtxmgr.TxDetails, addrMgr *wa
 	recvCat := RecvCategory(details, syncHeight, net).String()
 
 	send := len(details.Debits) != 0
-
-	// Fee can only be determined if every input is a debit.
-	var feeF64 float64
-	if len(details.Debits) == len(details.MsgTx.TxIn) {
-		var debitTotal btcutil.Amount
+	isREAP := IsMinedREAP(details, net)
+	allInputsOwned := len(details.Debits) == len(details.MsgTx.TxIn)
+	var debitTotal btcutil.Amount
+	if isREAP || allInputsOwned {
 		for _, deb := range details.Debits {
 			debitTotal += deb.Amount
 		}
+	}
+
+	// A REAP's debit and refunds already account for the reclaimed amount.
+	var feeF64 float64
+	if !isREAP && allInputsOwned {
 		var outputTotal btcutil.Amount
 		for _, output := range details.MsgTx.TxOut {
 			outputTotal += btcutil.Amount(output.Value)
@@ -2229,8 +2297,8 @@ outputs:
 		var spentCredit bool
 		for _, cred := range details.Credits {
 			if cred.Index == uint32(i) {
-				// Change outputs are ignored.
-				if cred.Change {
+				// A REAP refund to an internal address is still a credit.
+				if cred.Change && !isREAP {
 					continue outputs
 				}
 
@@ -2238,6 +2306,13 @@ outputs:
 				spentCredit = cred.Spent
 				break
 			}
+		}
+
+		// REAP batches can contain unrelated refunds. Only report our
+		// credits and use the final marker to identify one aggregate debit.
+		isREAPDebit := isREAP && send && i == len(details.MsgTx.TxOut)-1
+		if isREAP && !isCredit && !isREAPDebit {
+			continue
 		}
 
 		var address string
@@ -2279,8 +2354,8 @@ outputs:
 		}
 
 		// Add a received/generated/immature result if this is a credit.
-		// If the output was spent, create a second result under the
-		// send category with the inverse of the output amount.  It is
+		// For ordinary transactions, a spent credit also gets a send
+		// result with the inverse of the output amount. It is
 		// therefore possible that a single output may be included in
 		// the results set zero, one, or two times.
 		//
@@ -2288,7 +2363,11 @@ outputs:
 		// controlled by this wallet, all non-credits from transactions
 		// with debits are grouped under the send category.
 
-		if send || spentCredit {
+		if isREAPDebit {
+			result.Category = "send"
+			result.Amount = (-debitTotal).ToBTC()
+			results = append(results, result)
+		} else if !isREAP && (send || spentCredit) {
 			result.Category = "send"
 			result.Amount = -amountF64
 			result.Fee = &feeF64
@@ -2501,9 +2580,7 @@ func (w *Wallet) GetTransactions(startBlock, endBlock *BlockIdentifier,
 
 	var start, end int32 = 0, -1
 
-	w.chainClientLock.Lock()
-	chainClient := w.chainClient
-	w.chainClientLock.Unlock()
+	chainClient := w.ChainClient()
 
 	// TODO: Fetching block heights by their hashes is inherently racy
 	// because not all block headers are saved but when they are for SPV the
@@ -2641,34 +2718,68 @@ func (w *Wallet) GetTransaction(txHash chainhash.Hash) (*GetTransactionResult,
 			return fmt.Errorf("%w: txid %v", ErrNoTx, txHash)
 		}
 
-		res = GetTransactionResult{
-			Summary:       makeTxSummary(dbtx, w, txDetail),
-			BlockHash:     nil,
-			Height:        -1,
-			Confirmations: 0,
-			Timestamp:     0,
-		}
-
-		// If it is a confirmed transaction we set the corresponding
-		// block height, timestamp, hash, and confirmations.
-		if txDetail.Block.Height != -1 {
-			res.Height = txDetail.Block.Height
-			res.Timestamp = txDetail.Block.Time.Unix()
-			res.BlockHash = &txDetail.Block.Hash
-
-			bestBlock := w.SyncedTo()
-			blockHeight := txDetail.Block.Height
-			res.Confirmations = calcConf(
-				blockHeight, bestBlock.Height,
-			)
-		}
-
+		res = w.transactionResult(dbtx, txDetail, w.SyncedTo().Height)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &res, nil
+}
+
+func (w *Wallet) transactionResult(dbtx walletdb.ReadTx, detail *wtxmgr.TxDetails,
+	tip int32) GetTransactionResult {
+
+	res := GetTransactionResult{
+		Summary: makeTxSummary(dbtx, w, detail),
+		Height:  detail.Block.Height,
+	}
+	if res.Height != -1 {
+		res.Timestamp = detail.Block.Time.Unix()
+		res.BlockHash = &detail.Block.Hash
+		res.Confirmations = calcConf(res.Height, tip)
+	}
+	return res
+}
+
+// RecentTransactions returns up to limit transaction summaries. Unmined
+// transactions come first, newest receipt first, followed by mined transactions
+// in reverse block order. The query stops once the requested page is full.
+func (w *Wallet) RecentTransactions(limit int) ([]GetTransactionResult, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	var results []GetTransactionResult
+	err := walletdb.View(w.db, func(tx walletdb.ReadTx) error {
+		ns := tx.ReadBucket(wtxmgrNamespaceKey)
+		tip := w.SyncedTo().Height
+		visit := func(rows []wtxmgr.TxDetails) (bool, error) {
+			if rows[0].Block.Height == -1 {
+				// The store supplies unmined rows in hash order. Keep
+				// that deterministic tie break for equal timestamps.
+				sort.SliceStable(rows, func(i, j int) bool {
+					return rows[i].Received.Before(rows[j].Received)
+				})
+			}
+			for i := len(rows) - 1; i >= 0; i-- {
+				// The store reuses rows across blocks. Summaries retain
+				// pointers into the transaction record.
+				detail := rows[i]
+				result := w.transactionResult(tx, &detail, tip)
+				results = append(results, result)
+				if len(results) == limit {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		return w.TxStore.RangeTransactions(ns, -1, 0, visit)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 // AccountResult is a single account result for the AccountsResult type.
@@ -2692,6 +2803,7 @@ type AccountsResult struct {
 // TODO(jrick): Is the chain tip really needed, since only the total balances
 // are included?
 func (w *Wallet) Accounts(scope waddrmgr.KeyScope) (*AccountsResult, error) {
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return nil, err
@@ -2768,6 +2880,7 @@ type AccountBalanceResult struct {
 func (w *Wallet) AccountBalances(scope waddrmgr.KeyScope,
 	requiredConfs int32) ([]AccountBalanceResult, error) {
 
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return nil, err
@@ -3284,43 +3397,13 @@ func (w *Wallet) NewAddress(account uint32,
 		return nil, err
 	}
 
-	// The address manager uses OnCommit on the walletdb tx to update the
-	// in-memory state of the account state. But because the commit happens
-	// _after_ the account manager internal lock has been released, there
-	// is a chance for the address index to be accessed concurrently, even
-	// though the closure in OnCommit re-acquires the lock. To avoid this
-	// issue, we surround the whole address creation process with a lock.
-	w.newAddrMtx.Lock()
-	defer w.newAddrMtx.Unlock()
-
-	var (
-		addr  btcutil.Address
-		props *waddrmgr.AccountProperties
-	)
-	err = walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {
-		addrmgrNs := tx.ReadWriteBucket(waddrmgrNamespaceKey)
-		var err error
-		addr, props, err = w.newAddress(addrmgrNs, account, scope)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// Notify the rpc server about the newly created address.
-	err = chainClient.NotifyReceived([]btcutil.Address{addr})
-	if err != nil {
-		return nil, err
-	}
-
-	w.NtfnServer.notifyAccountProperties(props)
-
-	return addr, nil
+	return w.receiveAddress(account, scope, chainClient, true)
 }
 
 func (w *Wallet) newAddress(addrmgrNs walletdb.ReadWriteBucket, account uint32,
 	scope waddrmgr.KeyScope) (btcutil.Address, *waddrmgr.AccountProperties, error) {
 
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return nil, nil, err
@@ -3350,6 +3433,7 @@ func (w *Wallet) NewChangeAddress(account uint32,
 	if err != nil {
 		return nil, err
 	}
+	scope = w.keyScopeForChain(scope)
 
 	// The address manager uses OnCommit on the walletdb tx to update the
 	// in-memory state of the account state. But because the commit happens
@@ -3388,6 +3472,7 @@ func (w *Wallet) NewChangeAddress(account uint32,
 func (w *Wallet) newChangeAddress(addrmgrNs walletdb.ReadWriteBucket,
 	account uint32, scope waddrmgr.KeyScope) (btcutil.Address, error) {
 
+	scope = w.keyScopeForChain(scope)
 	manager, err := w.Manager.FetchScopedKeyManager(scope)
 	if err != nil {
 		return nil, err
@@ -3660,9 +3745,12 @@ func (w *Wallet) SignTransaction(tx *wire.MsgTx, hashType txscript.SigHashType,
 	additionalKeysByAddress map[string]*btcutil.WIF,
 	p2shRedeemScriptsByAddress map[string][]byte) ([]SignatureError, error) {
 
-	hashType = w.signatureHashType(hashType)
+	hashType, verifyFlags, err := w.signingPolicy(hashType)
+	if err != nil {
+		return nil, err
+	}
 	var signErrors []SignatureError
-	err := walletdb.View(w.db, func(dbtx walletdb.ReadTx) error {
+	err = walletdb.View(w.db, func(dbtx walletdb.ReadTx) error {
 		addrmgrNs := dbtx.ReadBucket(waddrmgrNamespaceKey)
 		txmgrNs := dbtx.ReadBucket(wtxmgrNamespaceKey)
 
@@ -3766,7 +3854,7 @@ func (w *Wallet) SignTransaction(tx *wire.MsgTx, hashType txscript.SigHashType,
 			// Find out if it is completely satisfied or still needs more.
 			vm, err := txscript.NewEngine(
 				prevOutScript, tx, i,
-				w.scriptVerifyFlags(), nil, nil, 0,
+				verifyFlags, nil, nil, 0,
 				inputFetcher,
 			)
 			if err == nil {
@@ -4034,6 +4122,23 @@ func (w *Wallet) publishTransaction(tx *wire.MsgTx) (*chainhash.Hash, error) {
 // belongs to.
 func (w *Wallet) ChainParams() *chaincfg.Params {
 	return w.chainParams
+}
+
+func (w *Wallet) keyScopeForChain(
+	scope waddrmgr.KeyScope) waddrmgr.KeyScope {
+
+	return waddrmgr.KeyScopeForChainParams(scope, w.chainParams)
+}
+
+func (w *Wallet) keyScopePtrForChain(
+	scope *waddrmgr.KeyScope) *waddrmgr.KeyScope {
+
+	if scope == nil {
+		return nil
+	}
+
+	mappedScope := w.keyScopeForChain(*scope)
+	return &mappedScope
 }
 
 // Database returns the underlying walletdb database. This method is provided

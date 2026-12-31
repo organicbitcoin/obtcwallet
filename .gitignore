@@ -11,3 +11,5 @@ coverage.txt
 .DS_Store
 .aider*
 __pycache__/
+desktop/macos/.build/
+desktop/macos/.swiftpm/

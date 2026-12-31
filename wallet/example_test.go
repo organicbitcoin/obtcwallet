@@ -20,7 +20,7 @@ func testWallet(t *testing.T) (*Wallet, func()) {
 	return testWalletWithChainParams(t, &chaincfg.TestNet3Params)
 }
 
-func testWalletWithChainParams(t *testing.T, params *chaincfg.Params) (*Wallet, func()) {
+func testWalletWithChainParams(t testing.TB, params *chaincfg.Params) (*Wallet, func()) {
 	// Set up a wallet.
 	dir := t.TempDir()
 
@@ -49,7 +49,7 @@ func testWalletWithChainParams(t *testing.T, params *chaincfg.Params) (*Wallet, 
 	return w, func() {}
 }
 
-func setWalletSyncedTo(t *testing.T, w *Wallet, height int32) {
+func setWalletSyncedTo(t testing.TB, w *Wallet, height int32) {
 	t.Helper()
 
 	err := walletdb.Update(w.db, func(tx walletdb.ReadWriteTx) error {

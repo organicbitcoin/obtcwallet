@@ -302,6 +302,11 @@ func (s *walletServer) Balance(ctx context.Context, req *pb.BalanceRequest) (
 func (s *walletServer) FundTransaction(ctx context.Context, req *pb.FundTransactionRequest) (
 	*pb.FundTransactionResponse, error) {
 
+	if req.TargetAmount < 0 || req.RequiredConfirmations < 0 {
+		return nil, status.Error(codes.InvalidArgument,
+			"target amount and required confirmations must be non-negative")
+	}
+
 	policy := wallet.OutputSelectionPolicy{
 		Account:               req.Account,
 		RequiredConfirmations: req.RequiredConfirmations,
@@ -313,7 +318,14 @@ func (s *walletServer) FundTransaction(ctx context.Context, req *pb.FundTransact
 
 	selectedOutputs := make([]*pb.FundTransactionResponse_PreviousOutput, 0, len(unspentOutputs))
 	var totalAmount btcutil.Amount
+	tip := s.wallet.SyncedTo().Height
 	for _, output := range unspentOutputs {
+		// Funding must respect manual locks even when immature rewards
+		// have explicitly been requested for inspection.
+		if s.wallet.LockedOutpoint(output.OutPoint) ||
+			(!req.IncludeImmatureCoinbases && s.wallet.IsImmatureCoinbase(output, tip)) {
+			continue
+		}
 		selectedOutputs = append(selectedOutputs, &pb.FundTransactionResponse_PreviousOutput{
 			TransactionHash: output.OutPoint.Hash[:],
 			OutputIndex:     output.OutPoint.Index,
