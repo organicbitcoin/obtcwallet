@@ -57,13 +57,27 @@ jobs:
           echo "$plan"
           grep -Fx "  obtcd commit: $node_sha" <<< "$plan"
 
-      # Only the external bitcoind integration fixture needs a separate node.
+      # TestBitcoindEvents starts this binary only in an isolated regtest
+      # directory and connects it to the local test harness.
+      - name: Install Bitcoin Core for the local chain fixture
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=bitcoin-30.2-x86_64-linux-gnu.tar.gz
+          # https://bitcoincore.org/bin/bitcoin-core-30.2/SHA256SUMS
+          expected=6aa7bb4feb699c4c6262dd23e4004191f6df7f373b5d5978b5bcdd4bb72f75d8
+          curl --fail --show-error --silent --location --retry 3 \
+            --connect-timeout 15 --max-time 180 --output "$archive" \
+            "https://bitcoincore.org/bin/bitcoin-core-30.2/$archive"
+          echo "$expected  $archive" | sha256sum --check -
+          tar -xzf "$archive" bitcoin-30.2/bin/bitcoind
+          echo "$RUNNER_TEMP/bitcoin-30.2/bin" >> "$GITHUB_PATH"
+
       - name: Wallet module tests including chain and renewall
-        run: go test -mod=readonly ./... -count=1 -skip '^TestBitcoindEvents$'
+        run: go test -mod=readonly ./... -count=1
 
       - name: Nested wallet library tests against the selected node
         run: bash scripts/test-nested-modules.sh
 
       # Some wallet fixtures exercise the default KDF under race instrumentation.
-      - name: Wallet, RPC and renewall race tests
-        run: go test -mod=readonly -race -timeout=20m -count=1 . ./wallet ./rpc/legacyrpc ./rpc/rpcserver ./cmd/renewall
+      - name: Address manager, wallet, RPC and renewall race tests
+        run: go test -mod=readonly -race -timeout=20m -count=1 . ./waddrmgr ./wallet ./rpc/legacyrpc ./rpc/rpcserver ./cmd/renewall

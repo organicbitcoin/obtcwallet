@@ -419,10 +419,30 @@ func (m *Manager) IsWatchOnlyAccount(ns walletdb.ReadBucket, keyScope KeyScope,
 	return scopedMgr.IsWatchOnlyAccount(ns, account)
 }
 
+// lockManagerAndScopes serializes a state transition with both root API
+// calls and direct use of a scope by scans and database commit callbacks.
+// Hold every scope until the new locked state is visible. Otherwise a scope
+// already processed by Unlock could still queue work for this same unlock.
+// The root write lock keeps the scope set stable and serializes all callers
+// that acquire more than one scope.
+func (m *Manager) lockManagerAndScopes() {
+	m.mtx.Lock()
+	for _, scope := range m.scopedManagers {
+		scope.mtx.Lock()
+	}
+}
+
+func (m *Manager) unlockManagerAndScopes() {
+	for _, scope := range m.scopedManagers {
+		scope.mtx.Unlock()
+	}
+	m.mtx.Unlock()
+}
+
 // lock performs a best try effort to remove and zero all secret keys associated
 // with the address manager.
 //
-// This function MUST be called with the manager lock held for writes.
+// This function requires the root and all scope write locks.
 //
 // TODO(yy): Rename this to wipe memory for priv keys.
 func (m *Manager) lock() {
@@ -468,8 +488,8 @@ func (m *Manager) lock() {
 // and zero all private key and sensitive public key material associated with
 // the address manager from memory.
 func (m *Manager) Close() {
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
+	m.lockManagerAndScopes()
+	defer m.unlockManagerAndScopes()
 
 	if m.closed {
 		return
@@ -477,7 +497,7 @@ func (m *Manager) Close() {
 
 	for _, manager := range m.scopedManagers {
 		// Zero out the account keys (if any) of all sub key managers.
-		manager.Close()
+		manager.zeroSensitivePublicData()
 	}
 
 	// Attempt to clear private key material from memory.
@@ -1049,8 +1069,8 @@ func (m *Manager) ChangePassphrase(ns walletdb.ReadWriteBucket, oldPassphrase,
 // Executing this function on a manager that is already watching-only will have
 // no effect.
 func (m *Manager) ConvertToWatchingOnly(ns walletdb.ReadWriteBucket) error {
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
+	m.lockManagerAndScopes()
+	defer m.unlockManagerAndScopes()
 
 	// Exit now if the manager is already watching-only.
 	if m.WatchOnly() {
@@ -1136,13 +1156,13 @@ func (m *Manager) IsLocked() bool {
 // This function will return an error if invoked on a watching-only address
 // manager.
 func (m *Manager) Lock() error {
+	m.lockManagerAndScopes()
+	defer m.unlockManagerAndScopes()
+
 	// A watching-only address manager can't be locked.
 	if m.WatchOnly() {
 		return managerError(ErrWatchingOnly, errWatchingOnly, nil)
 	}
-
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
 
 	// Error on attempt to lock an already locked manager.
 	if m.IsLocked() {
@@ -1162,13 +1182,13 @@ func (m *Manager) Lock() error {
 // This function will return an error if invoked on a watching-only address
 // manager.
 func (m *Manager) Unlock(ns walletdb.ReadBucket, passphrase []byte) error {
+	m.lockManagerAndScopes()
+	defer m.unlockManagerAndScopes()
+
 	// A watching-only address manager can't be unlocked.
 	if m.WatchOnly() {
 		return managerError(ErrWatchingOnly, errWatchingOnly, nil)
 	}
-
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
 
 	// Avoid actually unlocking if the manager is already unlocked
 	// and the passphrases match.
@@ -1210,6 +1230,22 @@ func (m *Manager) Unlock(ns walletdb.ReadBucket, passphrase []byte) error {
 	// Use the crypto private key to decrypt all of the account private
 	// extended keys.
 	for _, manager := range m.scopedManagers {
+		// A cache refresh can evict an account while its addresses
+		// are pending. Load it before unlocking the cached accounts.
+		for _, info := range manager.deriveOnUnlock {
+			if info == nil || info.managedAddr == nil {
+				m.lock()
+				return managerError(ErrKeyChain,
+					"missing pending address during unlock", nil)
+			}
+
+			account := info.managedAddr.InternalAccount()
+			if _, err := manager.loadAccountInfo(ns, account); err != nil {
+				m.lock()
+				return err
+			}
+		}
+
 		for account, acctInfo := range manager.acctInfo {
 			decrypted, err := m.cryptoKeyPriv.Decrypt(acctInfo.acctKeyEncrypted)
 			if err != nil {
@@ -1232,7 +1268,8 @@ func (m *Manager) Unlock(ns walletdb.ReadBucket, passphrase []byte) error {
 
 		// We'll also derive any private keys that are pending due to
 		// them being created while the address manager was locked.
-		for _, info := range manager.deriveOnUnlock {
+		for len(manager.deriveOnUnlock) > 0 {
+			info := manager.deriveOnUnlock[0]
 			addressKey, _, _, err := manager.deriveKeyFromPath(
 				ns, info.managedAddr.InternalAccount(),
 				info.branch, info.index, true,
@@ -1242,11 +1279,13 @@ func (m *Manager) Unlock(ns walletdb.ReadBucket, passphrase []byte) error {
 				return err
 			}
 
-			// It's ok to ignore the error here since it can only
-			// fail if the extended key is not private, however it
-			// was just derived as a private key.
-			privKey, _ := addressKey.ECPrivKey()
+			privKey, err := addressKey.ECPrivKey()
 			addressKey.Zero()
+			if err != nil {
+				m.lock()
+				return managerError(ErrKeyChain,
+					"unable to complete pending address", err)
+			}
 
 			privKeyBytes := privKey.Serialize()
 			privKeyEncrypted, err := m.cryptoKeyPriv.Encrypt(privKeyBytes)

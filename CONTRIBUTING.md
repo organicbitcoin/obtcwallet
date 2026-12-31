@@ -12,21 +12,20 @@ Follow the [wallet build steps](README.md#build) with a sibling
 
 ## Test the wallet
 
-Use the same root-module selection as [wallet CI](.github/workflows/obtc-wallet-smoke.yml)
-and run the [nested module tests](scripts/test-nested-modules.sh) separately.
-The first command includes the chain package and skips only the fixture that
-needs Bitcoin Core.
+Put `bitcoind` on your PATH to run the full suite. [Wallet CI](.github/workflows/obtc-wallet-smoke.yml)
+uses Bitcoin Core 30.2 for `TestBitcoindEvents`. The fixture runs in temporary
+regtest directories with local peers. Run the [nested module tests](scripts/test-nested-modules.sh)
+separately.
 
 ```bash
-go test -mod=readonly ./... -count=1 -skip '^TestBitcoindEvents$'
+go test -mod=readonly ./... -count=1
 bash scripts/test-nested-modules.sh
 ```
 
-For the full root suite, put `bitcoind` on your PATH and run
-`go test -mod=readonly ./... -count=1`. The external fixture uses temporary
-regtest directories and local peers. Keep the nested module step in both
-cases. See the [wallet test matrix](WALLET_LIFECYCLE_TESTS.md#commands)
-for focused checks.
+Without Bitcoin Core, add `-skip '^TestBitcoindEvents$'` to the first command
+and report that omission. For address scan or locking changes, also run
+`go test -mod=readonly -race -count=1 ./waddrmgr`. See the
+[wallet test matrix](WALLET_LIFECYCLE_TESTS.md#commands) for focused checks.
 
 ## Submit a change
 

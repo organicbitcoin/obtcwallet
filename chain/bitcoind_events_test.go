@@ -2,7 +2,6 @@ package chain
 
 import (
 	"fmt"
-	"math/rand"
 	"os/exec"
 	"testing"
 	"time"
@@ -15,12 +14,12 @@ import (
 	"github.com/btcsuite/btcd/rpcclient"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const (
 	bitcoindEventTimeout = 5 * time.Second
-	bitcoindStartupDelay = 2 * time.Second
 	bitcoindSyncTimeout  = 15 * time.Second
 )
 
@@ -43,37 +42,29 @@ func TestBitcoindEvents(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		test := test
-
-		// Set up 2 btcd miners.
-		miner1, miner2 := setupMiners(t)
-
 		t.Run(test.name, func(t *testing.T) {
-			// Set up a bitcoind node and connect it to miner 1.
-			btcClient := setupBitcoind(t, miner1, test.rpcPolling)
+			miner1, miner2 := setupMiners(t)
+			conn := setupBitcoind(t, miner1, test.rpcPolling)
 
-			// Test that the correct block `Connect` and
-			// `Disconnect` notifications are received during a
-			// re-org.
-			testReorg(t, miner1, miner2, btcClient)
-
-			// Test that the expected block notifications are
-			// received.
-			btcClient = setupBitcoind(t, miner1, test.rpcPolling)
-			testNotifyBlocks(t, miner1, btcClient)
-
-			// Test that the expected tx notifications are
-			// received.
-			btcClient = setupBitcoind(t, miner1, test.rpcPolling)
-			testNotifyTx(t, miner1, btcClient)
-
-			// Test notifications for inputs already found in
-			// mempool.
-			btcClient = setupBitcoind(t, miner1, test.rpcPolling)
-			testNotifySpentMempool(t, miner1, btcClient)
-
-			// Test looking up mempool for input spent.
-			testLookupInputMempoolSpend(t, miner1, btcClient)
+			// Keep a single synced backend for this transport. Each
+			// case gets its own subscriptions and notification queue.
+			t.Run("reorg", func(t *testing.T) {
+				client := startEventClient(t, conn, miner1)
+				testReorg(t, miner1, miner2, client)
+			})
+			t.Run("blocks", func(t *testing.T) {
+				client := startEventClient(t, conn, miner1)
+				testNotifyBlocks(t, miner1, client)
+			})
+			t.Run("transactions", func(t *testing.T) {
+				client := startEventClient(t, conn, miner1)
+				testNotifyTx(t, miner1, client)
+			})
+			t.Run("mempool", func(t *testing.T) {
+				client := startEventClient(t, conn, miner1)
+				testNotifySpentMempool(t, miner1, client)
+				testLookupInputMempoolSpend(t, miner1, client)
+			})
 		})
 	}
 }
@@ -133,10 +124,8 @@ func testNotifyBlocks(t *testing.T, miner *rpctest.Harness,
 	require.NoError(client.NotifyBlocks())
 	ntfns := client.Notifications()
 
-	// Send an event to the ntfns after the tx event has been received.
-	// Otherwise the orders of the events might get messed up if we send
-	// events shortly.
-	miner.Client.Generate(1)
+	_, err := miner.Client.Generate(1)
+	require.NoError(err)
 
 	// We expect to get a ClientConnected notification.
 	select {
@@ -433,7 +422,9 @@ func setupMiners(t *testing.T) (*rpctest.Harness, *rpctest.Harness) {
 		miner1.TearDown()
 	})
 
-	require.NoError(t, miner1.SetUp(true, 1))
+	// Fund all three fixture transactions even when the block and
+	// reorg cases are filtered out with -run.
+	require.NoError(t, miner1.SetUp(true, 3))
 
 	miner2, err := rpctest.New(
 		&chaincfg.RegressionNetParams, nil, args, "",
@@ -457,17 +448,22 @@ func setupMiners(t *testing.T) (*rpctest.Harness, *rpctest.Harness) {
 	return miner1, miner2
 }
 
-// setupBitcoind starts up a bitcoind node with either a zmq connection or
-// rpc polling connection and returns a client wrapper of this connection.
+// setupBitcoind starts a regtest backend for one notification transport.
 func setupBitcoind(t *testing.T, miner *rpctest.Harness,
-	rpcPolling bool) *BitcoindClient {
+	rpcPolling bool) *BitcoindConn {
+
+	t.Helper()
 
 	// Start a bitcoind instance and connect it to miner1.
 	tempBitcoindDir := t.TempDir()
 
-	zmqBlockHost := fmt.Sprintf("tcp://127.0.0.1:%d", randPort())
-	zmqTxHost := fmt.Sprintf("tcp://127.0.0.1:%d", randPort())
-	rpcPort := randPort()
+	zmqBlockHost := fmt.Sprintf(
+		"tcp://127.0.0.1:%d", rpctest.NextAvailablePort(),
+	)
+	zmqTxHost := fmt.Sprintf(
+		"tcp://127.0.0.1:%d", rpctest.NextAvailablePort(),
+	)
+	rpcPort := rpctest.NextAvailablePort()
 	bitcoind := exec.Command(
 		"bitcoind",
 		"-datadir="+tempBitcoindDir,
@@ -488,9 +484,6 @@ func setupBitcoind(t *testing.T, miner *rpctest.Harness,
 		bitcoind.Process.Kill()
 		bitcoind.Wait()
 	})
-
-	// Wait for the bitcoind instance to start up.
-	time.Sleep(bitcoindStartupDelay)
 
 	host := fmt.Sprintf("127.0.0.1:%d", rpcPort)
 	cfg := &BitcoindConfig{
@@ -518,41 +511,63 @@ func setupBitcoind(t *testing.T, miner *rpctest.Harness,
 		}
 	}
 
+	// Wait for the actual tip before starting event delivery. Subscribing
+	// while the initial blocks are arriving can leak setup notifications
+	// into a test or leave the poller starting from an intermediate height.
+	waitForRegtestTip(t, cfg, miner)
 	chainConn, err := NewBitcoindConn(cfg)
 	require.NoError(t, err)
+	t.Cleanup(chainConn.Stop)
 	require.NoError(t, chainConn.Start())
 
-	t.Cleanup(func() {
-		chainConn.Stop()
-	})
-
-	// Create a bitcoind client.
-	btcClient := chainConn.NewBitcoindClient()
-	require.NoError(t, btcClient.Start(t.Context()))
-
-	t.Cleanup(func() {
-		btcClient.Stop()
-	})
-
-	require.Eventually(t, func() bool {
-		minerHash, minerHeight, err := miner.Client.GetBestBlock()
-		if err != nil {
-			return false
-		}
-
-		clientHash, clientHeight, err := btcClient.GetBestBlock()
-		if err != nil {
-			return false
-		}
-
-		return clientHeight == minerHeight && clientHash.IsEqual(minerHash)
-	}, bitcoindSyncTimeout, 100*time.Millisecond)
-
-	return btcClient
+	return chainConn
 }
 
-func randPort() int {
-	return rand.Int()%(65536-1024) + 1024
+func waitForRegtestTip(t *testing.T, cfg *BitcoindConfig,
+	miner *rpctest.Harness) {
+
+	t.Helper()
+
+	wantHash, wantHeight, err := miner.Client.GetBestBlock()
+	require.NoError(t, err)
+	rpc, err := rpcclient.New(&rpcclient.ConnConfig{
+		Host:         cfg.Host,
+		User:         cfg.User,
+		Pass:         cfg.Pass,
+		HTTPPostMode: true,
+		DisableTLS:   true,
+	}, nil)
+	require.NoError(t, err)
+	defer rpc.Shutdown()
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		info, err := rpc.GetBlockChainInfo()
+		require.NoError(c, err)
+		require.Equal(c, wantHeight, info.Blocks)
+		require.Equal(c, wantHash.String(), info.BestBlockHash)
+	}, bitcoindSyncTimeout, 100*time.Millisecond)
+}
+
+func startEventClient(t *testing.T, conn *BitcoindConn,
+	miner *rpctest.Harness) *BitcoindClient {
+
+	t.Helper()
+
+	client := conn.NewBitcoindClient()
+	t.Cleanup(func() {
+		client.Stop()
+		client.WaitForShutdown()
+	})
+	require.NoError(t, client.Start(t.Context()))
+
+	minerHash, minerHeight, err := miner.Client.GetBestBlock()
+	require.NoError(t, err)
+	clientHash, clientHeight, err := client.GetBestBlock()
+	require.NoError(t, err)
+	require.Equal(t, minerHeight, clientHeight)
+	require.Equal(t, minerHash, clientHash)
+
+	return client
 }
 
 // randPubKeyHashScript generates a P2PKH script that pays to the public key of
